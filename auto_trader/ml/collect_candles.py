@@ -24,6 +24,7 @@ def collect_candles(
     *,
     count: int,
     collected_at: datetime | None = None,
+    cache_seconds: int = 0,
 ) -> dict:
     now = collected_at or datetime.now(timezone.utc)
     normalized = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip()))
@@ -37,7 +38,9 @@ def collect_candles(
     errors: dict[str, str] = {}
     for symbol in normalized:
         try:
-            received = client._domestic_candles(symbol, "1m", count, cache_seconds=0)
+            received = client._domestic_candles(
+                symbol, "1m", count, cache_seconds=cache_seconds
+            )
             completed = [
                 RawCandle.from_live_candle(symbol, candle, collected_at=now)
                 for candle in received
