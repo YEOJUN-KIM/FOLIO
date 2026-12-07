@@ -164,6 +164,7 @@ def stop_server(child):
 def run(open_browser=True):
     from .settings import settings
     from .database import connect, initialize
+    from . import single_instance
     port = settings.app_port
     url = f'http://127.0.0.1:{port}/live'
     state = server_status(port)
@@ -178,6 +179,10 @@ def run(open_browser=True):
         # Recheck after acquiring the lock; another launcher may just have finished.
         if server_status(port) != 'absent':
             raise LaunchError('서버가 다른 실행 창에서 준비 중입니다. 잠시 뒤 다시 실행하세요.')
+        try:
+            single_instance.assert_free()
+        except single_instance.SingleInstanceError as exc:
+            raise LaunchError(str(exc)) from exc
         print('DB 연결을 확인합니다.', flush=True)
         ensure_database(settings, connect)
         prepare_account(connect, initialize)

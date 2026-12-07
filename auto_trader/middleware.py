@@ -5,15 +5,17 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from .auth import SESSION_COOKIE, session_from_request
 from .user_workspace import current_workspace
-from . import runtime
+from . import runtime, single_instance
 
 
 async def security_headers(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "다른 사이트의 요청은 허용하지 않습니다."}, status_code=403)
-    if request.url.path in {"/static/index.html", "/static/live.html"}:
+    if request.url.path == "/static/live.html":   # PAPER-SIMPLIFY-02: /static/index.html (legacy PAPER page) is deleted -> plain 404
         return RedirectResponse("/", status_code=303)
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not single_instance.allowed():
+        return JSONResponse({"detail": "DB 단일 실행 권한을 잃어 변경 요청을 거부합니다. 서버를 재시작하세요."}, status_code=503)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
