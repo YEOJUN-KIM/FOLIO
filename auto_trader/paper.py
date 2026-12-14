@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 from datetime import datetime
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
+import time
 from threading import RLock
 from uuid import uuid4
 
@@ -356,7 +357,14 @@ class PaperBroker:
             amount * self.sell_tax_rate).quantize(Decimal("1"), rounding=ROUND_DOWN)
 
     @persisted
-    def submit(self, request: OrderRequest, *, signal_id=None, source="MANUAL", reason="", lot_id=None, acquired_at=None) -> Order:
+    def submit(self, request: OrderRequest, *, signal_id=None, source="MANUAL", reason="", lot_id=None, acquired_at=None,
+               lot_tag: dict | None = None, exclusive_entry: bool = False, entry_deadline: float | None = None) -> Order:
+        """`lot_tag` / `exclusive_entry` are for the PAPER-MVP's automatic NEW entries only (BASELINE-05). `lot_tag` (plain str/int/None
+        values) is merged into the new AUTO lot's context, which is persisted with the account state. `exclusive_entry` refuses an
+        automatic buy of a symbol that is already held (automatic OR manual), decided here under the same lock/transaction as every fill,
+        so a manual order that lands between the controller's check and this buy cannot be doubled. Manual orders and every other caller
+        are unchanged (all three arguments default off). `entry_deadline` (a time.monotonic() value) makes an automatic buy that only reaches
+        the lock after it is refused: a strategy decision must not be filled after its validity ended because the lock was busy."""
         request_id = request.request_id or str(uuid4())
         with self._lock:
             if not single_instance.allowed():      # database ownership lost/never acquired: no order of any source
@@ -386,7 +394,15 @@ class PaperBroker:
                             ignore_min_cash_ratio=self.ignore_min_cash_ratio,
                             ignore_daily_order_limit=self.ignore_daily_order_limit)
                             if request.side == OrderSide.BUY and self.risk_manager and limited else None)
-            if risk_message:
+            tag_ok = lot_tag is None or (isinstance(lot_tag, dict) and all(
+                isinstance(k, str) and (v is None or (isinstance(v, (str, int)) and not isinstance(v, bool))) for k, v in lot_tag.items()))
+            if not tag_ok:
+                status, message = OrderStatus.REJECTED, "전략 태그 형식이 올바르지 않아 매수하지 않습니다."
+            elif entry_deadline is not None and request.side == OrderSide.BUY and source == "STRATEGY" and time.monotonic() > entry_deadline:
+                status, message = OrderStatus.REJECTED, "전략 판단 유효시간이 지나 매수하지 않습니다."
+            elif exclusive_entry and request.side == OrderSide.BUY and source == "STRATEGY" and quantity > 0:
+                status, message = OrderStatus.REJECTED, "이미 보유 중인 종목이라 자동 신규 진입하지 않습니다(자동·수동 중복 방지)."
+            elif risk_message:
                 status, message = OrderStatus.REJECTED, "위험 한도: " + risk_message
             elif request.side == OrderSide.BUY and amount + fee > self._cash:
                 status, message = OrderStatus.REJECTED, "가상 계좌의 주문 가능 금액이 부족합니다."
@@ -437,7 +453,8 @@ class PaperBroker:
                 if source == 'STRATEGY' and buying:
                     lot = dict(id=str(uuid4()), symbol=request.symbol, quantity=request.quantity,
                                average_price=str((amount + fee) / request.quantity), origin='AUTO',
-                               opened_at=(acquired_at or order.created_at).isoformat(), context=deepcopy(self._strategy_context))
+                               opened_at=(acquired_at or order.created_at).isoformat(),
+                               context={**deepcopy(self._strategy_context), **deepcopy(lot_tag or {})})
                     self._auto_lots.append(lot)
                     self._managed_lots.append(lot)
                 elif buying and source == 'MANUAL' and self._strategy_context and (
@@ -546,6 +563,35 @@ class PaperBroker:
                            return_percent=total_profit / self.initial_cash * 100 if self.initial_cash else None,
                            total_fees=self._total_fees, total_taxes=self._total_taxes,
                            fee_rate=self.fee_rate, sell_tax_rate=self.sell_tax_rate)
+
+    @persisted
+    def raise_lot_peak(self, lot_id: str, price: Decimal) -> bool:
+        """FOLIO-BASELINE-06: persist a strategy-tagged AUTO lot's trailing high-water mark in the lot's EXISTING `context` (no new
+        schema). Atomic: the update and the state save happen under the broker lock in one `persisted` transaction, and a failed save
+        rolls the in-memory lot back. It only ever RAISES the stored mark (monotonic, a lower or equal price changes nothing), only
+        for a lot that still exists and carries a strategy tag, and only for a finite positive price. Returns True when a new mark was
+        stored. It is not an order: no cash, holding or order record is touched."""
+        if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+            return False
+        if not single_instance.allowed():
+            return False
+        changed = False
+        for rows in (self._auto_lots, self._managed_lots):        # the same dict in normal operation; both are updated, never assumed shared
+            for lot in rows:
+                context = lot.get('context')
+                if lot.get('id') != lot_id or lot.get('origin') != 'AUTO' or not lot.get('quantity') \
+                        or not isinstance(context, dict) or not context.get('strategy_kind'):
+                    continue
+                try:
+                    stored = Decimal(str(context.get('peak_price'))) if context.get('peak_price') is not None else None
+                except Exception:
+                    stored = None
+                if stored is not None and not stored.is_finite():
+                    stored = None
+                if stored is None or price > stored:
+                    context['peak_price'] = str(price)
+                    changed = True
+        return changed
 
     def mvp_state(self):
         with self._lock:

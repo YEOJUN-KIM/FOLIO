@@ -8,6 +8,8 @@
 
 스키마의 단일 기준은 `auto_trader/schema.sql`입니다. 애플리케이션 시작 시 필요한 테이블과 호환 가능한 컬럼을 확인합니다. 2026-10-03 현재 DB의 public 테이블 34개를 확인했습니다. 테이블 수 확인은 백업·복원 검증을 뜻하지 않습니다.
 
+DATA-05(코드 반영, 운영 DB에는 migration 004 수동 적용 완료·읽기 전용 검증 완료: public 34개 테이블, 구형 8개 제거; 003은 미적용·제안 상태): `schema.sql`은 구형 8개 테이블(`positions`, `strategy_runs`, `signals`, `orders`, `executions`, `order_events`, `cash_transactions`, `strategy_preset_market`)과 `orders_account_time` 인덱스를 더 이상 만들지 않고, DATA-02 최종 스키마(`market_sessions`, `instrument_facts`, `ml_universe_members`, `ml_quote_snapshots`, `ml_collection_tasks` 및 `ml_collection_runs`·`ml_strategy_candidates` 추가 컬럼)를 포함해 새 DB는 34개 테이블입니다. 기존 DB에 남은 구형 테이블은 `schema.sql`이 지우지 않으며, 제거는 사용자 승인 후 별도 migration(`auto_trader/migrations/proposed/004_drop_legacy_paper_tables.sql`, 백업 manifest 필수)으로만 수행합니다. 구형 8개를 만드는 이전 `schema.sql`을 가진 구버전 앱·브랜치를 현재 DB에 시작하면 구형 빈 테이블이 다시 생길 수 있으므로 제거 후에는 해당 버전을 실행하지 않습니다.
+
 ### 영구 저장 대상
 
 - 관리자와 인증 세션: `admin_users`, `auth_sessions`
@@ -18,18 +20,18 @@
 - 관심종목: `favorite_stocks`
 - 두 PAPER 계좌의 잔액·보유수량·매입단가·시작 자산·비용·주문 상태·관리 범위·자동매수분의 전략/수량/청산 조건·마지막 선택 전략: `paper_account_state` (계좌별 저장)
 - 전략과 대상 종목: `live_strategies`, `live_strategy_symbols`
-- 기본 프리셋 주간 후보 데이터·주간 기준일·생성 시각: `strategy_preset_market`. 현재 주간 데이터 한 건을 유지하며, 사용자 저장 전략과 분리합니다. 갱신·별도 저장 방식은 [PAPER_STRATEGY.md](../specs/PAPER_STRATEGY.md)를 참고합니다.
+- 기본 프리셋 주간 후보 데이터: 구형 `strategy_preset_market`은 현재 코드가 읽거나 쓰지 않으며 `schema.sql`에서 제외되었습니다(위 DATA-05). 프리셋 사양은 [PAPER_STRATEGY.md](../specs/PAPER_STRATEGY.md)를 참고합니다.
 - 위험 설정과 일별 스냅샷: `risk_settings`, `risk_daily_snapshots`
 - 브로커 계좌·주문·이벤트: `broker_accounts`, `live_orders`, `live_order_events`
 - 장기 분석·자동 추천·저장한 기업·개인 메모·저장 해제 상태: `long_term_analyses`, `long_term_recommendations`, `long_term_watchlist`, `long_term_watch_notes`, `long_term_watch_exclusions`
 - ML 원본 종목·시장 봉, 수집 실행, 거시 지표, 봉별 PAPER 판단, 품질 보고서: `ml_raw_candles`, `ml_market_indicator_candles`, `ml_collection_runs`, `ml_macro_observations`, `ml_strategy_decisions`, `ml_data_quality_reports`. 세부 저장·검증 기준은 [머신러닝 구현 현황](../machine-learning/CURRENT_PROGRESS.md)을 참고합니다.
-- PAPER 계좌 식별·소유자와 실행·거래 기록 및 호환 테이블: `stocks`, `accounts`, `positions`, `strategy_runs`, `signals`, `orders`, `executions`, `order_events`, `cash_transactions`. 현재 PAPER 복원의 주 저장소는 `paper_account_state`입니다.
+- PAPER 계좌 식별·소유자와 실행·거래 기록 및 호환 테이블: `stocks`, `accounts`. 구형 `positions`, `strategy_runs`, `signals`, `orders`, `executions`, `order_events`, `cash_transactions`는 현재 코드가 사용하지 않으며 `schema.sql`에서 제외되었습니다(기존 DB의 제거는 별도 승인 migration). 현재 PAPER 복원의 주 저장소는 `paper_account_state`입니다.
 
 ## 메모리와 로컬 파일
 
 PAPER 자산과 주문 상태는 변경할 때 DB에 저장하고 재시작 시 복구합니다. 초기화 버튼은 마지막 시작 자산으로 되돌립니다. 실제 자산 다시 복사는 새 시작 자산을 만듭니다. 마지막 선택 전략은 DB에서 복원해 미리 선택합니다. 자동매매 실행 상태와 전략 성과 기준선·화면의 최신 판단은 메모리에 있어 재시작 시 초기화되며, 사용자가 전략 시작을 눌러 재개합니다. 학습용 판단 데이터는 별도 DB 기록입니다. 다중 워커 간 자산 변경 조정은 지원하지 않으므로 단일 워커만 사용합니다.
 
-PAPER 주문 감사 기록은 기존 관리자 모의계좌의 `.paper-history/orders.jsonl` 또는 `.paper-history/user-{user_id}/{live_copy|experiment}.jsonl`에 남지만 이 파일만으로 계좌 상태를 완전히 복구하지는 않습니다. 일반 외부 API 응답 캐시는 일시 데이터입니다. 기본 프리셋의 주간 후보 데이터는 같은 주의 일관성을 유지하기 위해 별도로 PostgreSQL에 보관합니다.
+PAPER 주문 감사 기록은 기존 관리자 모의계좌의 `.paper-history/orders.jsonl` 또는 `.paper-history/user-{user_id}/{live_copy|experiment}.jsonl`에 남지만 이 파일만으로 계좌 상태를 완전히 복구하지는 않습니다. 일반 외부 API 응답 캐시는 일시 데이터입니다.
 
 ## API 키와 로컬 설정
 

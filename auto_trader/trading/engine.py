@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time as time_module
 from collections import deque
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -55,6 +56,16 @@ class TradingEngine:
         # PAPER-MVP-01: when set, entries are limited to the symbols it returns for each poll. An empty
         # list means "no new entries" (never "all market symbols"); holdings keep their exit monitoring.
         self.candidate_provider = candidate_provider
+        # FOLIO-BASELINE-05 (all None for every non-MVP run, which then behaves exactly as before). Set by the PAPER-MVP controller per run:
+        #   entry_tagger(symbol) -> dict (tag, maybe empty) | None (= strategy not confirmed: do NOT buy)
+        #   entry_limiter(symbol) -> Decimal room left in that strategy's own limit | None (no separate limit)
+        #   exit_data(symbol, now) -> optional daily bars for a tagged swing lot's trend rule
+        self.entry_tagger = None
+        self.entry_limiter = None
+        self.exit_data = None
+        self._lot_peaks: dict = {}      # lot id -> highest fresh price seen while monitored (mirrors the lot context's persisted `peak_price`)
+        self._peak_saved_at: dict = {}  # lot id -> time.monotonic() of the last attempt to persist its mark (rate limit)
+        self._fresh_prices: set = set() # symbols that got a valid current price in the latest poll
         self.candidate_message = ''
         # PAPER-SAFETY-01: legacy strategies count buys AND sells against the daily order limit; the MVP counts buys only
         # (a sell is a required exit and must never use up, or be blocked by, the buy allowance).
@@ -296,6 +307,7 @@ class TradingEngine:
                 self._release_run()
 
     async def poll_market(self) -> None:
+        self._fresh_prices = set()         # only symbols priced in THIS poll count as fresh (BASELINE-05 price-only exits)
         if self.market_hours_provider:
             try:
                 self._market_status = await asyncio.to_thread(self.market_hours_provider, self._clock())
@@ -345,6 +357,10 @@ class TradingEngine:
         if not self._within_hours() or self._clock() - prices_requested_at > timedelta(seconds=30):
             self.data_message = "시세 조회 지연 또는 운영 종료: 다음 시세를 기다립니다."
             return
+        self._fresh_prices = {symbol for symbol, price in prices.items() if price.is_finite() and price > 0}
+        provider_fresh = getattr(self.price_feed, "fresh", None)      # a feed that judges its own prices: only those count as fresh for exits
+        if isinstance(provider_fresh, (set, frozenset)):
+            self._fresh_prices &= provider_fresh
         for symbol, price in prices.items():
             if self.market.has_symbol(symbol) and price.is_finite() and price > 0:
                 stock = next(s for s in self.market.stocks() if s.symbol == symbol)
@@ -366,6 +382,9 @@ class TradingEngine:
         if not candles:
             if not unavailable:
                 self.data_message = "완료된 1분봉 대기 · 신규 판단과 체결을 기다립니다."
+            # BASELINE-05: strategy-tagged lots have price-only exits (same-day flat, volatility stop) that must not wait for 1m bars.
+            if any(lot["context"].get("strategy_kind") and lot["symbol"] in self._fresh_prices for lot in self.broker.managed_lots()):
+                self.step(candles={})
             return
         self.step(candles=candles)
 
@@ -551,14 +570,33 @@ class TradingEngine:
                 and self._daily_orders.get(today, 0) >= self.daily_order_limit):
             self._last_buy_block_reason[symbol] = f"전략 하루 주문 한도 {self.daily_order_limit}회에 도달했습니다."
             return False
+        tag, extra = None, {}
+        if self.entry_tagger is not None:                # PAPER-MVP run: a new entry needs a confirmed strategy tag and no existing holding
+            tag = self.entry_tagger(symbol)
+            if tag is None:
+                self._last_buy_block_reason[symbol] = "전략 판단이 확정되지 않아(또는 오래되어) 신규 매수하지 않습니다."
+                return False
+            tag = dict(tag)
+            valid_for = tag.pop("_valid_for", None)        # seconds the decision stays valid (see PaperMvp._tag_for)
+            extra = dict(lot_tag=tag or None, exclusive_entry=True)
+            if valid_for is not None:
+                extra["entry_deadline"] = time_module.monotonic() + max(0.0, float(valid_for))
         quantity = self._buy_quantity(symbol)
+        if quantity >= 1 and self.entry_limiter is not None:
+            room = self.entry_limiter(symbol)
+            if room is not None:                          # the strategy's own share of the operating amount
+                unit = self.market.quote(symbol).price * (1 + self.broker.slippage_rate) * (1 + self.broker.fee_rate)
+                quantity = min(quantity, int(room / unit)) if room > 0 and unit > 0 else 0
+                if quantity < 1:
+                    self._last_buy_block_reason[symbol] = "해당 전략의 배정 한도를 모두 사용했습니다."
+                    return False
         if quantity < 1:
             self._last_buy_block_reason[symbol] = self._entry_block_reason(symbol) or "매수 가능한 수량이 없습니다."
             return False
         self._record_signal(symbol, OrderSide.BUY, reason)
         before = self.broker.strategy_quantity(symbol)
         order = self.broker.submit(OrderRequest(symbol=symbol, side=OrderSide.BUY, quantity=quantity),
-                                   source="STRATEGY", reason=reason, acquired_at=self._clock())
+                                   source="STRATEGY", reason=reason, acquired_at=self._clock(), **extra)
         if order.status.value == "FILLED":
             now = self._clock()
             cash_change = -(order.price * order.quantity + order.fee)
@@ -577,6 +615,11 @@ class TradingEngine:
     def _sell(self, symbol: str, reason: str, *, lot_id=None) -> bool:
         if self.broker.emergency_active() or not self._within_hours():
             return False
+        if lot_id is None:
+            tagged = [lot for lot in self.broker.managed_lots() if lot["symbol"] == symbol and lot["context"].get("strategy_kind")]
+            if tagged:                                   # BASELINE-05: a generic sell signal never closes lots that follow their own strategy exits
+                plain = [lot for lot in self.broker.managed_lots() if lot["symbol"] == symbol and not lot["context"].get("strategy_kind")]
+                return any([self._sell(symbol, reason, lot_id=lot["id"]) for lot in plain])
         quantity = next((lot["quantity"] for lot in self.broker.managed_lots() if lot["id"] == lot_id), 0) if lot_id else self.broker.strategy_quantity(symbol)
         if not quantity:
             return False
@@ -614,6 +657,27 @@ class TradingEngine:
 
     def _within_hours(self) -> bool:
         return self._operating_state() == 'OPEN'
+
+    def trusted_session_close(self, now: datetime | None = None) -> datetime | None:
+        """FOLIO-BASELINE-06: today's actual session end from the EXISTING market-hours contract, or None when it cannot be trusted. It
+        applies exactly the checks `_operating_state` applies (status young, same KST calendar date, not a holiday, state open, parseable
+        aware open/close with open < close) and is further capped by this engine's own `trading_end`. None also when there is no
+        market-hours provider at all (then the engine's own fixed hours are the only contract)."""
+        if not self.market_hours_provider:
+            return None
+        now = (now or self._clock()).astimezone(KST)
+        saved, checked = self._market_status, self._market_checked_at
+        if (not isinstance(saved, dict) or not checked or not timedelta(0) <= now - checked < timedelta(seconds=90)
+                or saved.get('calendar_date') != now.date().isoformat() or saved.get('holiday') or saved.get('state') != 'open'):
+            return None
+        try:
+            start, end = datetime.fromisoformat(saved['opens_at']), datetime.fromisoformat(saved['closes_at'])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if start.utcoffset() is None or end.utcoffset() is None or not start < end or end.astimezone(KST).date() != now.date():
+            return None
+        own_end = now.replace(hour=self.trading_end.hour, minute=self.trading_end.minute, second=0, microsecond=0)
+        return min(end.astimezone(KST), own_end)
 
     def _operating_state(self) -> str:
         now = self._clock().astimezone(KST)

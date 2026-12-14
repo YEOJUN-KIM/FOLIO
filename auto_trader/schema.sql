@@ -1,3 +1,10 @@
+-- FOLIO schema (idempotent; runs at every application start).
+-- DATA-05: the 8 legacy paper tables (positions, strategy_runs, signals, orders, executions, order_events, cash_transactions,
+-- strategy_preset_market) and orders_account_time are no longer created, so an app restart cannot recreate them after they are removed.
+-- DATA-02: the final schema of migrations 001 + 002 is part of this file (idempotent plain SQL, identical to those migrations), at the end.
+-- This file never drops or alters an existing legacy table; removing them from an existing DB is migration 004 only.
+-- Fresh DB: 34 tables. A pre-DATA-02 snapshot of the former file (37 tables) is kept as tests/fixtures/data02_baseline_schema_37.sql.
+
 CREATE TABLE IF NOT EXISTS stocks (
     symbol TEXT PRIMARY KEY, name TEXT NOT NULL, market TEXT NOT NULL
 );
@@ -8,51 +15,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     initial_cash NUMERIC NOT NULL CHECK (initial_cash >= 0),
     cash NUMERIC NOT NULL CHECK (cash >= 0)
 );
-CREATE TABLE IF NOT EXISTS positions (
-    account_id BIGINT REFERENCES accounts(id), symbol TEXT REFERENCES stocks(symbol),
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
-    average_price NUMERIC NOT NULL CHECK (average_price > 0),
-    PRIMARY KEY (account_id, symbol)
-);
-CREATE TABLE IF NOT EXISTS strategy_runs (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    settings JSONB NOT NULL, started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ended_at TIMESTAMPTZ, end_reason TEXT
-);
-CREATE TABLE IF NOT EXISTS signals (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    run_id BIGINT REFERENCES strategy_runs(id), symbol TEXT REFERENCES stocks(symbol),
-    side TEXT NOT NULL CHECK (side IN ('BUY','SELL')), reason TEXT NOT NULL,
-    outcome TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS orders (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    account_id BIGINT NOT NULL REFERENCES accounts(id),
-    request_id TEXT NOT NULL, signal_id BIGINT REFERENCES signals(id),
-    symbol TEXT NOT NULL REFERENCES stocks(symbol), side TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
-    quantity INTEGER NOT NULL CHECK (quantity > 0), price NUMERIC NOT NULL CHECK (price > 0),
-    status TEXT NOT NULL CHECK (status IN ('FILLED','REJECTED')), message TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(account_id, request_id)
-);
-CREATE TABLE IF NOT EXISTS executions (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    order_id BIGINT NOT NULL REFERENCES orders(id), quantity INTEGER NOT NULL CHECK (quantity > 0),
-    price NUMERIC NOT NULL CHECK (price > 0), fee NUMERIC NOT NULL DEFAULT 0,
-    tax NUMERIC NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS order_events (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    order_id BIGINT NOT NULL REFERENCES orders(id), status TEXT NOT NULL,
-    message TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS cash_transactions (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    account_id BIGINT NOT NULL REFERENCES accounts(id), order_id BIGINT REFERENCES orders(id),
-    amount NUMERIC NOT NULL, balance NUMERIC NOT NULL, reason TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS orders_account_time ON orders(account_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS admin_users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
@@ -305,13 +267,6 @@ CREATE TABLE IF NOT EXISTS paper_account_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS strategy_preset_market (
-    snapshot_key TEXT PRIMARY KEY,
-    week_start DATE NOT NULL,
-    candidates JSONB NOT NULL,
-    generated_at TIMESTAMPTZ NOT NULL
-);
-
 -- Immutable source observations for reproducible machine-learning datasets.
 CREATE TABLE IF NOT EXISTS ml_collection_runs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -532,3 +487,143 @@ CREATE TABLE IF NOT EXISTS live_asset_history (
     total_assets NUMERIC NOT NULL,
     PRIMARY KEY (user_id, account_label, observed_minute)
 );
+
+-- ===== DATA-02 final schema (identical to migrations 001 and 002; idempotent at every start) =====
+-- Trading calendar so a missing bar can be told apart from a holiday / short session.
+-- No rows are created here; the holiday source is still undecided (no guessed calendar).
+CREATE TABLE IF NOT EXISTS public.market_sessions (
+    market TEXT NOT NULL CHECK (market <> ''),
+    trade_date DATE NOT NULL,
+    is_open BOOLEAN NOT NULL,
+    session_kind TEXT NOT NULL CHECK (session_kind IN ('REGULAR','LATE_OPEN','EARLY_CLOSE','HOLIDAY')),
+    open_at TIMESTAMPTZ,
+    close_at TIMESTAMPTZ,
+    expected_1m_bars INTEGER CHECK (expected_1m_bars IS NULL OR expected_1m_bars >= 0),
+    source TEXT NOT NULL CHECK (source <> ''),
+    verified_at TIMESTAMPTZ,            -- NULL = not verified against an authoritative source
+    note TEXT,
+    PRIMARY KEY (market, trade_date),
+    CHECK ((is_open AND session_kind <> 'HOLIDAY' AND open_at IS NOT NULL AND close_at IS NOT NULL
+            AND close_at > open_at AND expected_1m_bars IS NOT NULL AND expected_1m_bars > 0)
+           OR (NOT is_open AND session_kind = 'HOLIDAY' AND COALESCE(expected_1m_bars, 0) = 0))
+);
+
+-- Point-in-time instrument facts. observed_at = OUR receipt time (never back-dated).
+-- Unknown stays NULL; it is never coerced to false/0.
+CREATE TABLE IF NOT EXISTS public.instrument_facts (
+    symbol TEXT NOT NULL CHECK (symbol <> ''),
+    observed_at TIMESTAMPTZ NOT NULL,
+    name TEXT,
+    market TEXT,
+    currency TEXT,
+    security_type TEXT,
+    is_common_share BOOLEAN,
+    status TEXT,
+    krx_trading_suspended BOOLEAN,
+    liquidation_trading BOOLEAN,
+    source TEXT NOT NULL CHECK (source <> ''),
+    collection_run_id BIGINT REFERENCES public.ml_collection_runs(id) ON DELETE SET NULL,
+    raw_payload JSONB NOT NULL,
+    PRIMARY KEY (symbol, observed_at)
+);
+CREATE INDEX IF NOT EXISTS instrument_facts_observed ON public.instrument_facts(observed_at);
+
+-- Explicit sample/universe membership (which symbols a dataset/breadth figure is based on).
+CREATE TABLE IF NOT EXISTS public.ml_universe_members (
+    universe_key TEXT NOT NULL CHECK (universe_key <> ''),
+    symbol TEXT NOT NULL CHECK (symbol <> ''),
+    valid_from TIMESTAMPTZ NOT NULL,
+    valid_to TIMESTAMPTZ,
+    reason TEXT NOT NULL CHECK (reason IN ('FIXED','RANKING','MANUAL')),
+    rank INTEGER CHECK (rank IS NULL OR rank > 0),
+    observed_at TIMESTAMPTZ NOT NULL,
+    collection_run_id BIGINT REFERENCES public.ml_collection_runs(id) ON DELETE SET NULL,
+    PRIMARY KEY (universe_key, symbol, valid_from),
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE INDEX IF NOT EXISTS ml_universe_members_symbol ON public.ml_universe_members(symbol, valid_from);
+
+-- Quote/orderbook snapshot taken at decision time only (not a tick store).
+-- day_*_cum are provider-supplied cumulative figures; NULL when the provider did not
+-- supply them. They are never derived from price*volume and have no default.
+CREATE TABLE IF NOT EXISTS public.ml_quote_snapshots (
+    source TEXT NOT NULL CHECK (source <> ''),
+    symbol TEXT NOT NULL CHECK (symbol <> ''),
+    observed_at TIMESTAMPTZ NOT NULL,
+    price NUMERIC NOT NULL CHECK (price > 0),
+    best_bid NUMERIC CHECK (best_bid IS NULL OR best_bid > 0),
+    best_ask NUMERIC CHECK (best_ask IS NULL OR best_ask > 0),
+    bid_qty NUMERIC CHECK (bid_qty IS NULL OR bid_qty >= 0),
+    ask_qty NUMERIC CHECK (ask_qty IS NULL OR ask_qty >= 0),
+    day_turnover_cum NUMERIC CHECK (day_turnover_cum IS NULL OR day_turnover_cum >= 0),
+    day_volume_cum NUMERIC CHECK (day_volume_cum IS NULL OR day_volume_cum >= 0),
+    provider_at TIMESTAMPTZ,
+    available_at TIMESTAMPTZ NOT NULL,
+    collected_at TIMESTAMPTZ NOT NULL,
+    decision_key TEXT,
+    raw_payload JSONB NOT NULL,
+    PRIMARY KEY (source, symbol, observed_at),
+    CHECK (observed_at <= available_at),
+    CHECK (available_at <= collected_at),
+    CHECK (best_bid IS NULL OR best_ask IS NULL OR best_ask >= best_bid)
+);
+CREATE INDEX IF NOT EXISTS ml_quote_snapshots_available ON public.ml_quote_snapshots(symbol, available_at);
+CREATE INDEX IF NOT EXISTS ml_quote_snapshots_decision ON public.ml_quote_snapshots(decision_key) WHERE decision_key IS NOT NULL;
+
+-- Collection task state / gap-repair bookkeeping (does not alter existing RUNNING runs).
+CREATE TABLE IF NOT EXISTS public.ml_collection_tasks (
+    kind TEXT NOT NULL CHECK (kind IN ('STOCK_CANDLE','INDICATOR_CANDLE','MACRO','QUOTE_SNAPSHOT')),
+    source TEXT NOT NULL CHECK (source <> ''),
+    symbol TEXT NOT NULL CHECK (symbol <> ''),
+    interval TEXT NOT NULL CHECK (interval <> ''),
+    trade_date DATE NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PENDING','RUNNING','DONE','PARTIAL','FAILED','ABANDONED')),
+    expected_count INTEGER CHECK (expected_count IS NULL OR expected_count >= 0),
+    got_count INTEGER CHECK (got_count IS NULL OR got_count >= 0),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error TEXT,
+    lease_until TIMESTAMPTZ,
+    collection_run_id BIGINT REFERENCES public.ml_collection_runs(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, source, symbol, interval, trade_date),
+    CHECK (status <> 'RUNNING' OR lease_until IS NOT NULL),
+    CHECK (status <> 'FAILED' OR last_error IS NOT NULL),
+    CHECK (status <> 'DONE' OR (expected_count IS NOT NULL AND got_count IS NOT NULL AND got_count >= expected_count)),
+    CHECK (status <> 'PARTIAL' OR (expected_count IS NOT NULL AND got_count IS NOT NULL AND got_count < expected_count))
+);
+CREATE INDEX IF NOT EXISTS ml_collection_tasks_open ON public.ml_collection_tasks(status, trade_date)
+    WHERE status IN ('PENDING','RUNNING','PARTIAL','FAILED');
+
+-- Nullable provenance on existing runs. No default, so no table rewrite; legacy rows stay NULL = unknown.
+ALTER TABLE public.ml_collection_runs ADD COLUMN IF NOT EXISTS params JSONB;
+ALTER TABLE public.ml_collection_runs ADD COLUMN IF NOT EXISTS price_adjustment TEXT
+    CHECK (price_adjustment IS NULL OR price_adjustment IN ('ADJUSTED','UNADJUSTED','UNKNOWN'));
+ALTER TABLE public.ml_collection_runs ADD COLUMN IF NOT EXISTS provider_ref TEXT;
+ALTER TABLE public.ml_collection_runs ADD COLUMN IF NOT EXISTS trade_date DATE;
+
+-- DATA-02 migration 002: v1-compatible candidate columns and CHECKs.
+ALTER TABLE public.ml_strategy_candidates ADD COLUMN IF NOT EXISTS horizon_style TEXT;
+ALTER TABLE public.ml_strategy_candidates ADD COLUMN IF NOT EXISTS decision_class TEXT;
+ALTER TABLE public.ml_strategy_candidates ADD COLUMN IF NOT EXISTS exclusion_code TEXT;
+ALTER TABLE public.ml_strategy_candidates ADD COLUMN IF NOT EXISTS pre_state JSONB;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.ml_strategy_candidates'::regclass AND conname = 'ml_strategy_candidates_horizon_style_check') THEN
+    ALTER TABLE public.ml_strategy_candidates ADD CONSTRAINT ml_strategy_candidates_horizon_style_check
+      CHECK (horizon_style IS NULL OR horizon_style IN ('SCALP','SWING'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.ml_strategy_candidates'::regclass AND conname = 'ml_strategy_candidates_decision_class_check') THEN
+    ALTER TABLE public.ml_strategy_candidates ADD CONSTRAINT ml_strategy_candidates_decision_class_check
+      CHECK (decision_class IS NULL OR decision_class IN ('ENTER','WATCH','EXCLUDE'));
+  END IF;
+  -- IS NOT DISTINCT FROM: a NULL decision_class must NOT let an exclusion_code through (plain = would yield NULL = pass).
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.ml_strategy_candidates'::regclass AND conname = 'ml_strategy_candidates_exclusion_code_check') THEN
+    ALTER TABLE public.ml_strategy_candidates ADD CONSTRAINT ml_strategy_candidates_exclusion_code_check
+      CHECK (exclusion_code IS NULL OR (decision_class IS NOT DISTINCT FROM 'EXCLUDE' AND exclusion_code <> ''));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.ml_strategy_candidates'::regclass AND conname = 'ml_strategy_candidates_pre_state_check') THEN
+    ALTER TABLE public.ml_strategy_candidates ADD CONSTRAINT ml_strategy_candidates_pre_state_check
+      CHECK (pre_state IS NULL OR jsonb_typeof(pre_state) = 'object');
+  END IF;
+END $$;

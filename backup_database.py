@@ -10,6 +10,7 @@ import subprocess
 import uuid
 import tempfile
 import socket
+import re
 
 import psycopg
 from psycopg import sql
@@ -26,9 +27,80 @@ def fingerprint(conn):
     return result
 
 
+SAFE_SIDS = {'S-1-5-18', 'S-1-5-32-544'}  # SYSTEM, Administrators
+SYNC_MARKERS = ('onedrive', 'dropbox', 'google drive', 'googledrive', 'icloud', 'box sync', 'mega', 'sync')
+
+
+def _powershell(script):
+    out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                         check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _current_user_sid():
+    return _powershell('[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value')
+
+
+def _directory_sddl(path):
+    return _powershell("(Get-Acl -LiteralPath '%s').GetSecurityDescriptorSddlForm('Access')" % str(path).replace("'", "''"))
+
+
+def _volume_info(path):
+    import ctypes
+    root = os.path.splitdrive(str(path))[0] + '\\'
+    drive_type = ctypes.windll.kernel32.GetDriveTypeW(root)
+    name = ctypes.create_unicode_buffer(64)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64)
+    return drive_type, (name.value if ok else '')
+
+
+def check_sddl(sddl, user_sid):
+    """Allow only the current user, SYSTEM and Administrators; never modify the ACL."""
+    allowed = SAFE_SIDS | {user_sid}
+    alias = {'SY': 'S-1-5-18', 'BA': 'S-1-5-32-544'}
+    aces = re.findall(r'\(([^;()]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;()]*)\)', sddl.split('D:', 1)[-1].split('S:', 1)[0])
+    if not aces:
+        raise RuntimeError('backup dir ACL is empty or unreadable')
+    for ace_type, _flags, _rights, _guid, _inherit_guid, trustee in aces:
+        if ace_type != 'A' or alias.get(trustee, trustee) not in allowed:
+            raise RuntimeError('backup dir ACL allows principals other than current user/SYSTEM/Administrators')
+
+
+def validate_backup_dir(raw):
+    """Return a canonical protected local directory or raise; creates only a missing leaf."""
+    if os.name != 'nt':
+        raise RuntimeError('--backup-dir is supported on Windows NTFS only')
+    requested = Path(raw)
+    if not requested.is_absolute() or str(requested).startswith('\\\\'):
+        raise RuntimeError('backup dir must be an absolute local path')
+    profile = Path(os.environ.get('USERPROFILE') or Path.home()).resolve()
+    parts = requested.parts
+    probe = Path(parts[0])
+    for part in parts[1:]:
+        probe = probe / part
+        if probe.exists() and (os.lstat(probe).st_file_attributes & 0x400 or probe.is_symlink()):
+            raise RuntimeError('backup dir path contains a reparse point')
+    if not requested.exists():
+        if not requested.parent.is_dir():
+            raise RuntimeError('backup dir parent does not exist')
+        requested.mkdir()
+    target = requested.resolve(strict=True)
+    if target == profile or profile not in target.parents:
+        raise RuntimeError('backup dir must be inside the current user profile')
+    lowered = [p.lower() for p in target.relative_to(profile).parts]
+    if any(marker in part for part in lowered for marker in SYNC_MARKERS):
+        raise RuntimeError('backup dir appears to be cloud-synchronised')
+    drive_type, fs_name = _volume_info(target)
+    if drive_type != 3 or fs_name.upper() != 'NTFS':
+        raise RuntimeError('backup dir must be on a local fixed NTFS volume')
+    check_sddl(_directory_sddl(target), _current_user_sid())
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verify', action='store_true')
+    parser.add_argument('--backup-dir', help='protected local NTFS directory under the user profile')
     args = parser.parse_args()
     binaries = Path(r'C:\Program Files\PostgreSQL\18\bin')
     def executable(name):
@@ -41,8 +113,11 @@ def main():
     env = os.environ.copy()
     env['PGPASSWORD'] = settings.postgres_password
     options = ['-h', settings.postgres_host, '-p', str(settings.postgres_port), '-U', settings.postgres_user, '--no-password']
-    directory = Path(__file__).resolve().parent / '.backups'
-    directory.mkdir(exist_ok=True)
+    if args.backup_dir:
+        directory = validate_backup_dir(args.backup_dir)
+    else:
+        directory = Path(__file__).resolve().parent / '.backups'
+        directory.mkdir(exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     target = directory / f'postgres-{stamp}-{uuid.uuid4().hex[:8]}.dump'
     # Export a consistent snapshot shared by the dump and source comparison.

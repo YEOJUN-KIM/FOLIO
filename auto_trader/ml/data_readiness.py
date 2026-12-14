@@ -95,7 +95,11 @@ def load_snapshot():
                             'pg_current_snapshot()::text AS snapshot_id').fetchone()
         orders = ('source,symbol,interval,event_at', 'source,indicator,interval,event_at',
                   'source,indicator,event_at,value', 'id', 'id')
-        data = {table: conn.execute('SELECT * FROM ' + table + ' ORDER BY ' + order).fetchall()
+        # Candle tables may also hold 1d rows (DATA-02). This 1m dataset must never see them:
+        # not for receipts/as_of, dates, symbols, decision links or hashes.
+        only_1m = {TABLES[0], TABLES[1]}
+        data = {table: conn.execute('SELECT * FROM ' + table + (" WHERE interval = '1m'" if table in only_1m else '')
+                                    + ' ORDER BY ' + order).fetchall()
                 for table, order in zip(TABLES, orders)}
         meta['transaction_read_only'] = conn.execute('SHOW transaction_read_only').fetchone()['transaction_read_only']
         # A running clock must not change the dataset for unchanged inputs.
@@ -149,6 +153,8 @@ def audit_series(rows, key, names, dates, runs, as_of):
             evidence[day, item] = _prefer_provider_evidence(evidence.get((day, item)), candidate, as_of=as_of)
     grouped = defaultdict(list)
     for r in rows:
+        if r['interval'] != '1m':  # 1d (or other) rows may coexist; this audit is for 1m bars only
+            continue
         grouped[r[key], r['event_at'].astimezone(KST).date().isoformat()].append(r)
     result = []
     family = 'stock' if key == 'symbol' else 'indicator'
@@ -351,7 +357,7 @@ def build_samples(stocks, indices, macros, decisions, symbols, dates, as_of, con
 
 
 def audit_decisions(rows, stocks):
-    times = {(r['symbol'], r['event_at']) for r in stocks}
+    times = {(r['symbol'], r['event_at']) for r in stocks if r['interval'] == '1m'}  # a decision links to a 1m bar only
     fields = ('strategy_id strategy_name symbol candle_event_at decision_at available_at action reason price '
               'short_average long_average trend previous_trend history_count entry_armed confirmation_count strategy_quantity cash total_asset').split()
     return dict(rows=len(rows), null_counts={k: sum(r.get(k) is None for r in rows) for k in fields},
@@ -422,7 +428,7 @@ def generate(data, meta, config, symbols, output=None, generated_output=None, ve
     output.mkdir(parents=True, exist_ok=True)
     generated_output.mkdir(parents=True, exist_ok=True)
     stocks, indices, macros, decisions, runs = [data[t] for t in TABLES]
-    dates = sorted({r['event_at'].astimezone(KST).date().isoformat() for r in stocks+indices})
+    dates = sorted({r['event_at'].astimezone(KST).date().isoformat() for r in stocks+indices if r['interval'] == '1m'})
     audits = audit_series(stocks, 'symbol', symbols, dates, runs, meta['as_of'])
     audits += audit_series(indices, 'indicator', ('KOSPI', 'KOSDAQ'), dates, runs, meta['as_of'])
     effective_macros = macro_feature_rows(macros, runs)
@@ -524,7 +530,7 @@ def main():
     config = Config(lookback=args.lookback, fee_rate=str(settings.paper_fee_rate),
                     sell_tax_rate=str(settings.paper_sell_tax_rate), slippage_rate=str(settings.paper_slippage_rate))
     data, meta = load_snapshot()
-    symbols = sorted(set(settings.watch_symbols) | {r['symbol'] for r in data[TABLES[0]]})
+    symbols = sorted(set(settings.watch_symbols) | {r['symbol'] for r in data[TABLES[0]] if r['interval'] == '1m'})
     report, manifest = generate(data, meta, config, symbols, args.output, args.generated_output, args.version)
     if args.verify_determinism:
         stocks, indices, macros, decisions, runs = [data[t] for t in TABLES]

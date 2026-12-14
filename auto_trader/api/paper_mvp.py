@@ -22,8 +22,17 @@ def _controller() -> PaperMvp:
         source, clock = isolated.synthetic()
         isolated.prepare_engine(state.engine)
         mvp = controller_for(state.broker, state.engine, source=source, clock=clock)
-    else:
-        mvp = controller_for(state.broker, state.engine)
+    else:      # FOLIO-SCOUT-01: None (NO_DATA_SOURCE hold) unless explicitly enabled and a provider is registered
+        from ..paper_mvp_source import resolve_source
+        from ..paper_mvp_toss import register_from_environment      # FOLIO-SCOUT-11: no-op unless FOLIO_MVP_TOSS_SCOUT=ENABLED + declared limits
+        register_from_environment()
+        source = resolve_source()
+        mvp = controller_for(state.broker, state.engine, source=source)
+        if getattr(mvp, "source", source) is not source and not state.engine.running:   # the controller is cached: follow enable/disable while idle only
+            mvp.source = source
+    if not getattr(state.engine, "running", False) and hasattr(mvp, "set_vwap_mode"):     # FOLIO-SCOUT-06: approximate VWAP only by explicit operator opt-in; follow it while idle only
+        import os
+        mvp.set_vwap_mode("typical_approximation" if os.environ.get("FOLIO_MVP_VWAP_MODE") == "typical_approximation" else "exact")
     mvp.lock = state.lock            # same lock as the legacy /strategy/start|stop, so the two can never interleave
     # The controller above was chosen before the lock was taken; an account switch can finish in between.
     mvp.account_is_current = lambda: runtime.paper_state() is state and state.broker is mvp.broker and state.engine is mvp.engine
