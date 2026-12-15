@@ -59,6 +59,11 @@ class Settings:
     ml_market_indicators: tuple[str, ...]
     ml_quality_report_hour: int
     ml_quality_report_minute: int
+    ml_daily_collection_enabled: bool
+    ml_daily_collection_symbols: tuple[str, ...]
+    ml_daily_collection_lookback_days: int
+    ml_daily_collection_budget_seconds: int
+    ml_daily_collection_max_http_requests: int
     toss_client_id: str
     toss_client_secret: str
     toss_account: str
@@ -133,6 +138,13 @@ def load_settings() -> Settings:
         ml_market_indicators=ml_market_indicators,
         ml_quality_report_hour=_integer("ML_QUALITY_REPORT_HOUR", 15),
         ml_quality_report_minute=_integer("ML_QUALITY_REPORT_MINUTE", 40),
+        ml_daily_collection_enabled=_boolean("ML_DAILY_COLLECTION_ENABLED", False),
+        ml_daily_collection_symbols=tuple(dict.fromkeys(
+            symbol.strip().upper() for symbol in os.getenv("ML_DAILY_COLLECTION_SYMBOLS", "").split(",")
+            if symbol.strip())),
+        ml_daily_collection_lookback_days=_integer("ML_DAILY_COLLECTION_LOOKBACK_DAYS", 10),
+        ml_daily_collection_budget_seconds=_integer("ML_DAILY_COLLECTION_BUDGET_SECONDS", 240),
+        ml_daily_collection_max_http_requests=_integer("ML_DAILY_COLLECTION_MAX_HTTP_REQUESTS", 60),
         toss_client_id=os.getenv("TOSS_CLIENT_ID", ""),
         toss_client_secret=os.getenv("TOSS_CLIENT_SECRET", ""),
         toss_account=os.getenv("TOSS_ACCOUNT", ""),
@@ -163,6 +175,15 @@ def load_settings() -> Settings:
         raise ValueError("ML_MARKET_INDICATORS 1분봉은 KOSPI,KOSDAQ만 지원합니다.")
     if not 0 <= settings.ml_quality_report_hour <= 23 or not 0 <= settings.ml_quality_report_minute <= 59:
         raise ValueError("ML 품질 보고서 시각은 00:00부터 23:59 사이여야 합니다.")
+    if len(settings.ml_daily_collection_symbols) > 30 or any(
+            not symbol.isalnum() or not symbol.isascii() for symbol in settings.ml_daily_collection_symbols):
+        raise ValueError("ML_DAILY_COLLECTION_SYMBOLS는 영숫자 종목 코드 30개 이하여야 합니다.")
+    if not 1 <= settings.ml_daily_collection_lookback_days <= 60:
+        raise ValueError("ML_DAILY_COLLECTION_LOOKBACK_DAYS는 1부터 60 사이여야 합니다.")
+    if not 10 <= settings.ml_daily_collection_budget_seconds <= 900:
+        raise ValueError("ML_DAILY_COLLECTION_BUDGET_SECONDS는 10부터 900 사이여야 합니다.")
+    if not 1 <= settings.ml_daily_collection_max_http_requests <= 200:
+        raise ValueError("ML_DAILY_COLLECTION_MAX_HTTP_REQUESTS는 1부터 200 사이여야 합니다.")
     if not 0 <= settings.long_term_scan_hour <= 23 or not 0 <= settings.long_term_scan_minute <= 59:
         raise ValueError("장기분석 자동 갱신 시각은 00:00부터 23:59 사이여야 합니다.")
     return settings

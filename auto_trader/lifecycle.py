@@ -43,7 +43,7 @@ async def _fence_workers() -> None:
         if not task.done():
             task.cancel()
     steps = [runtime._stop_all_paper_engines, runtime.ml_collection_worker.stop, runtime.ml_quality_worker.stop,
-             runtime.ml_macro_worker.stop, runtime.ml_candidate_recorder.stop, runtime.ml_decision_recorder.stop]
+             runtime.ml_macro_worker.stop, runtime.ml_daily_collection_worker.stop, runtime.ml_candidate_recorder.stop, runtime.ml_decision_recorder.stop]
     for step in steps:
         try:
             await step()
@@ -98,7 +98,8 @@ async def _owned_lifespan(application: FastAPI):
                 preference = conn.execute('SELECT selected_mode FROM user_paper_preferences WHERE user_id=%s', (owner,)).fetchone()
             if preference and preference['selected_mode'] == 'EXPERIMENT':
                 await select_paper_account('EXPERIMENT', None)
-            for worker in (runtime.ml_collection_worker, runtime.ml_quality_worker, runtime.ml_macro_worker):
+            for worker in (runtime.ml_collection_worker, runtime.ml_quality_worker, runtime.ml_macro_worker,
+                           runtime.ml_daily_collection_worker):
                 worker.client = runtime.legacy_workspace.client
         if runtime.toss_client.configured:
             async def warm_stock_directory() -> None:
@@ -123,6 +124,15 @@ async def _owned_lifespan(application: FastAPI):
             await runtime.ml_collection_worker.start()
             await runtime.ml_quality_worker.start()
             await runtime.ml_macro_worker.start()
+        daily_worker = runtime.ml_daily_collection_worker
+        if runtime.toss_client.configured or getattr(getattr(daily_worker, "client", None), "configured", False):
+            # DATA-11: OFF by default. Started whenever ITS client (environment credentials OR the owner's stored connection)
+            # is configured; a failure here never blocks app startup or the other workers.
+            try:
+                single_instance.ensure_owned()
+                await daily_worker.start()
+            except Exception:
+                logger.exception("daily collection worker did not start")
         if paper_mvp_isolated.active():
             virtual_time_task = paper_mvp_isolated.start_virtual_time(
                 lambda: _all_engines(runtime))
@@ -149,6 +159,7 @@ async def _owned_lifespan(application: FastAPI):
         await step(runtime.ml_collection_worker.stop())
         await step(runtime.ml_quality_worker.stop())
         await step(runtime.ml_macro_worker.stop())
+        await step(runtime.ml_daily_collection_worker.stop())
         await step(runtime.ml_candidate_recorder.stop())
         await step(runtime.ml_decision_recorder.stop())
         await step(asyncio.gather(*(state.quote_stream.close() for state in list(runtime.workspaces.items.values()) or [runtime.legacy_workspace])))

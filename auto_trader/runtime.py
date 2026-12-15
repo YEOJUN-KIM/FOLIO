@@ -23,6 +23,9 @@ from .ml.decision_pipeline import StrategyDecisionRecorder
 from .ml.candidate_pipeline import StrategyCandidateRecorder
 from .ml.quality_worker import QualityReportWorker
 from .ml.macro_worker import MacroCollectionWorker
+from .ml.daily_collection import DailyCollectionWorker
+from . import single_instance
+from . import paper_mvp_isolated
 
 
 # Dependencies are created once. ScopedProxy below resolves broker/client/engine
@@ -88,6 +91,29 @@ ml_quality_worker = QualityReportWorker(
 ml_macro_worker = MacroCollectionWorker(
     toss_client,
     enabled=settings.ml_data_collection_enabled,
+)
+
+
+def _daily_fetchers(budget):
+    from .ml.toss_daily import TossCalendarFetcher, TossDailyFetcher
+    client = ml_daily_collection_worker.client
+    if client is None or not getattr(client, "configured", False):
+        raise RuntimeError("토스 연결이 없어 일봉 수집을 건너뜁니다.")
+    return TossCalendarFetcher(client, budget), TossDailyFetcher(client, budget)
+
+
+# DATA-11: default OFF. Needs ML_DAILY_COLLECTION_ENABLED=1, explicit symbols, the ML master switch and a
+# non-isolated process; refuses to run when this process does not own the single-instance lock, and yields while
+# the 1-minute worker is mid-run. Stopped by lifecycle (shutdown and ownership loss).
+ml_daily_collection_worker = DailyCollectionWorker(
+    connect, None, None, settings.ml_daily_collection_symbols,
+    enabled=(settings.ml_daily_collection_enabled and settings.ml_data_collection_enabled
+             and not paper_mvp_isolated.requested()),
+    client=toss_client, fetchers=_daily_fetchers, guard=single_instance.allowed,
+    busy=lambda: bool(ml_collection_worker.status().get("running")),
+    max_http_requests=settings.ml_daily_collection_max_http_requests,
+    lookback_days=settings.ml_daily_collection_lookback_days,
+    total_seconds=float(settings.ml_daily_collection_budget_seconds),
 )
 
 

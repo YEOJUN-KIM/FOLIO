@@ -38,6 +38,7 @@ async def save_settings_connection(payload: dict, user: AuthenticatedUser):
     for worker in [state.engine, *(session[1] for session in state.sessions.values())]:
         worker.price_feed = PaperPriceFeed(client)
     if state is runtime.legacy_workspace:
-        for worker in (runtime.ml_collection_worker, runtime.ml_quality_worker, runtime.ml_macro_worker):
+        for worker in (runtime.ml_collection_worker, runtime.ml_quality_worker, runtime.ml_macro_worker,
+                       runtime.ml_daily_collection_worker):
             worker.client = client
     return {'message': '이 계정에 증권 계좌를 연결했습니다. 주문 인증을 다시 진행하세요.'}

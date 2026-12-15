@@ -1,15 +1,60 @@
 """Toss transport methods. The facade owns shared locks and caches."""
 
-import gzip
 import json
+import zlib
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from .types import TossApiError
-from .request_budget import current_budget, request_wait, request_lock
+from .request_budget import (MAX_BUDGETED_BODY_BYTES, RequestBudgetExceeded, current_budget, current_payload_tap,
+                             request_wait, request_lock)
+
+
+MAX_DECODED_BODY_BYTES = 16 * 1024 * 1024      # gzip output cap (the 4 MiB wire cap says nothing about the inflated size)
+_INFLATE_STEP = 64 * 1024
+
+
+def _gunzip_bounded(raw: bytes, limit: int = MAX_DECODED_BODY_BYTES) -> bytes:
+    """Incremental gzip decode that never holds more than `limit` bytes (+ one step): each decompress call is capped by
+    max_length, so a decompression bomb is refused BEFORE it is allocated. Concatenated members are accepted like
+    gzip.decompress does. Corrupt, truncated or over-limit input raises TossApiError (fail closed)."""
+    out, pos, size = bytearray(), 0, len(raw)
+    view = memoryview(raw)             # members are walked by offset: no per-member copy of the remaining input
+    try:
+        while pos < size:
+            inflater = zlib.decompressobj(zlib.MAX_WBITS | 16)
+            while not inflater.eof:
+                data = inflater.unconsumed_tail
+                if not data:
+                    data = bytes(view[pos:pos + _INFLATE_STEP])
+                    pos += len(data)
+                chunk = inflater.decompress(data, min(_INFLATE_STEP, limit - len(out) + 1))
+                out += chunk
+                if len(out) > limit:
+                    raise TossApiError("토스 API 응답의 압축 해제 크기가 허용 한도를 넘습니다.", error_code="invalid-response")
+                if not inflater.eof and not data and not chunk:
+                    raise TossApiError("토스 API 압축 응답이 중간에 끊겼습니다.", error_code="invalid-response")
+            pos -= len(inflater.unused_data)       # at most one step was over-fed
+            if pos < size and view[pos] == 0 and not bytes(view[pos:]).strip(b"\0"):
+                break                              # trailing NUL padding is tolerated, as gzip.decompress does
+    except zlib.error as exc:
+        raise TossApiError("토스 API 압축 응답이 손상됐습니다.", error_code="invalid-response") from exc
+    return bytes(out)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None            # a redirect becomes an HTTPError: it would otherwise be an uncounted extra request
+
+
+_no_redirect_opener = build_opener(_NoRedirect)
+
+
+def _open_without_redirect(request, timeout):
+    return _no_redirect_opener.open(request, timeout=timeout)
 
 
 class TossTransport:
@@ -19,10 +64,40 @@ class TossTransport:
 
 
     @staticmethod
+    def _read_budgeted(response, budget) -> bytes:
+        """Body read that re-checks the cycle deadline between chunks and shrinks the socket timeout to what is left,
+        so a response that trickles in cannot outlast the budget by more than one short read. Best effort: it cannot
+        interrupt a blocking connect/DNS call or a single recv already in progress (bounded by the timeout it was given)."""
+        if getattr(response, "fp", None) is None:           # not a real socket-backed response (e.g. a test double)
+            return response.read()
+        chunks, size = [], 0
+        sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        base = sock.gettimeout() if sock is not None else None         # never loosen the configured per-read timeout
+        while True:
+            left = budget.remaining()                       # raises RequestBudgetExceeded('time_budget')
+            if sock is not None:
+                try:
+                    sock.settimeout(min(left, base) if base else left)
+                except OSError:
+                    sock = None
+            chunk = getattr(response, "read1", response.read)(65536)     # read1: return what has arrived, don't wait to fill
+            if not chunk:
+                declared = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+                if declared is not None and str(declared).isdigit() and size < int(declared):
+                    raise TossApiError("토스 API 응답이 중간에 끊겼습니다.", error_code="invalid-response")
+                return b"".join(chunks)
+            size += len(chunk)
+            if size > MAX_BUDGETED_BODY_BYTES:
+                raise TossApiError("토스 API 응답이 허용 크기를 넘습니다.", error_code="invalid-response")
+            chunks.append(chunk)
+
+    @staticmethod
     def _read_json(response) -> dict:
-        raw = response.read()
+        budget = current_budget.get()
+        raw = TossTransport._read_budgeted(response, budget) if budget is not None and budget.max_requests is not None \
+            else response.read()
         if raw[:2] == b"\x1f\x8b" or response.headers.get("Content-Encoding") == "gzip":
-            raw = gzip.decompress(raw)
+            raw = _gunzip_bounded(raw)
         return json.loads(raw.decode("utf-8"))
 
 
@@ -123,10 +198,15 @@ class TossTransport:
                 budget = current_budget.get()
                 timeout = min(self.timeout, budget.remaining()) if budget is not None else self.timeout
                 if budget is not None:
+                    budget.reserve_request()
                     budget.requests += 1
-                with urlopen(request, timeout=timeout) as response:
+                capped = budget is not None and budget.max_requests is not None
+                with (_open_without_redirect if capped else urlopen)(request, timeout=timeout) as response:
                     payload = self._read_json(response)
                     headers = response.headers
+                    tap = current_payload_tap.get()
+                    if tap is not None:
+                        tap(request.full_url, payload)
                 self._group_last_request_at[group] = monotonic()
                 try:
                     limit = float(headers.get("X-RateLimit-Limit", "0"))
@@ -139,7 +219,7 @@ class TossTransport:
                 self._group_last_request_at[group] = monotonic()
                 try:
                     payload = self._read_json(exc)
-                except (OSError, ValueError, UnicodeDecodeError):
+                except (OSError, ValueError, UnicodeDecodeError, RequestBudgetExceeded, TossApiError):
                     payload = {}
                 code, detail = self._error_details(payload)
                 message = f"토스 API 요청 실패({exc.code})"
