@@ -48,13 +48,7 @@ FOLIO는 국내 주식 탐색부터 기업 리서치, 자산 관리, 모의매�
   </tr>
 </table>
 
-### ML 연구 결과
-
-시장 데이터를 활용한 모델 평가와 전략 기준선 비교 결과를 확인합니다.
-
-![ML 연구 결과](docs/screenshots/research-ml-snapshot.png)
-
-> PAPER 화면은 합성 시장 데이터로 실제 UI를 실행한 예시입니다. ML 화면은 과거 연구 스냅샷이며 모델의 우위나 수익성을 입증하지 않습니다. [시연 환경 및 재현 방법](docs/technical/DEMO_SCREENSHOTS.md)
+> 위 화면은 합성 시장 데이터를 사용한 실제 FOLIO UI 시연으로, 표시된 손익은 실제 투자 성과가 아닙니다. [시연 환경 및 재현 방법](docs/technical/DEMO_SCREENSHOTS.md)
 
 ## 기술 스택
 
