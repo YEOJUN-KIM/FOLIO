@@ -1,0 +1,41 @@
+{
+  "snapshot_kind": "STORED_STATIC_EXPERIMENT_SNAPSHOT",
+  "live": false,
+  "mode": "RAW_RESEARCH",
+  "research_only": true,
+  "promotion_allowed": false,
+  "label_admission_gate": "NOT_ADMITTED",
+  "experiment": {
+    "id": "LEARN-03-L2",
+    "run_note": "Reported by an earlier worker run of auto_trader.ml.research_e2e (read-only DB). Values copied from the reported aggregate; not recomputed.",
+    "data_source": "Toss 1m RAW, 22-stock fixed cohort",
+    "raw_range": "2026-10-02 ~ 2026-12-07 (KST)",
+    "raw_rows": {"stock": 231330, "index": 20908},
+    "excluded_days": ["2026-10-15", "2026-11-06"]
+  },
+  "samples": {
+    "non_overlapping_total": 5956,
+    "train": {"count": 4112, "from": "2026-10-12", "to": "2026-11-09", "days": 16},
+    "test": {"count": 1844, "from": "2026-11-10", "to": "2026-12-01", "days": 8},
+    "split": "chronological (train precedes test)"
+  },
+  "model": {
+    "name": "Logistic regression (one basic model, fixed threshold 0.5, not tuned)",
+    "auc": 0.563,
+    "accuracy": 0.595,
+    "majority_class_accuracy": 0.777
+  },
+  "comparison": [
+    {"name": "MA10/40 cross-up rule", "entries": 36, "mean_net_bp": -31.2, "win_rate": 0.222},
+    {"name": "Logistic regression model", "entries": 713, "mean_net_bp": -45.7, "win_rate": 0.265},
+    {"name": "Enter on every sample", "entries": 1844, "mean_net_bp": -40.5, "win_rate": null},
+    {"name": "No trade", "entries": 0, "mean_net_bp": 0, "win_rate": null}
+  ],
+  "limitations": [
+    "Per-entry label-sample net returns (bp) are an illustration, not account portfolio returns or actual profit.",
+    "Accuracy is below the majority-class baseline; AUC 0.563 is weak. All strategies except no-trade were negative.",
+    "Test window is only 8 trading days; no walk-forward, no significance test.",
+    "Costs, trading calendar, adjusted prices, point-in-time universe and provider time semantics are unverified; index feeds unused.",
+    "RESEARCH_ONLY: no promotion to PAPER/LIVE, no model file or raw rows stored."
+  ]
+}

@@ -35,6 +35,7 @@ from .day01_scout_link import portfolio_limits_for
 from .day01_scout_pipeline import PROCEED, run_scout_pipeline
 from .ml.day01 import Config as Day01Config
 from .models import Stock
+from . import strategy_contract
 from .paper import EmergencyLatchError, PaperBroker
 from .risk import AutoLimits
 from .trading import KST
@@ -46,6 +47,13 @@ MAX_DECISIONS, MAX_EQUITY = 200, 1500
 # automatic buy gets these values; lots already held keep the values stored with them (context), and exit decisions
 # are unchanged. Defaults = the former "균형형" exit values. Previously saved user values for these are no longer read.
 DEFAULT_EXIT = dict(stop_pct=5, take_pct=10, max_days=20)
+# The same values as a shared strategy contract (LEARN-01B). `_activate` reads exit / order-limit from it, so PAPER, backtest
+# and learning can be compared by contract id. Values unchanged; backtest's 4/2/3 stays a different, explicit profile.
+# Scope: 10/5/20 are the engine defaults for NEW automatic entries and for lots without stored exit context. Baseline v1 is an
+# explicit opt-in (FOLIO_MVP_SIGNALS=BASELINE_V1, read at start); lots it tagged keep the exit values stored with them, and those
+# tagged lots take precedence over this contract. daily_order_limit=0 only means "the engine adds no order-count limit": the real
+# ceiling is the operating amount (auto limits) and PAPER's own risk checks, never this field.
+PAPER_CONTRACT = strategy_contract.from_paper_default_exit(DEFAULT_EXIT)
 # Scout/DAY-01 require positive limits. These stand for "no separate limit": the operating amount is the only one.
 NO_SEPARATE_LIMIT_POSITIONS, NO_SEPARATE_LIMIT_ORDERS = 1000, 1_000_000
 
@@ -231,8 +239,7 @@ class PaperMvp:
         try:
             eng.configure(interval_seconds=eng.interval_seconds, short_period=eng.short_period, long_period=eng.long_period,
                           order_quantity=eng.order_quantity, target_symbols=[], sizing_mode="AMOUNT", order_amount=limits.max_total_investment,
-                          take_profit_rate=Decimal(DEFAULT_EXIT["take_pct"]), stop_loss_rate=Decimal(DEFAULT_EXIT["stop_pct"]), max_holding_days=DEFAULT_EXIT["max_days"],
-                          daily_order_limit=0, strategy_name="PAPER-MVP Scout")
+                          **strategy_contract.engine_kwargs(PAPER_CONTRACT), strategy_name="PAPER-MVP Scout")
             eng._last_order_at.update(cooldowns)
             eng.count_sells_in_daily_limit = False
             self.broker.risk_manager.auto_limits = limits

@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const data=JSON.parse(fs.readFileSync('auto_trader/static/research-snapshot.json','utf8'));
+assert.equal(data.live,false);assert.equal(data.promotion_allowed,false);assert.equal(data.research_only,true);
+assert.equal(data.samples.train.count+data.samples.test.count,data.samples.non_overlapping_total);
+assert.ok(data.samples.train.to<data.samples.test.from,'chronological split');
+assert.ok(data.model.accuracy<data.model.majority_class_accuracy);
+const ctx={window:{},document:{addEventListener(){},getElementById:()=>null},location:{hash:''},fetch(){}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync('auto_trader/static/research-snapshot.js','utf8'),ctx);
+const html=ctx.window.renderResearchSnapshot(data);
+for(const t of ['저장된 과거 실험 스냅샷','실시간 지표가 아닙니다','RAW_RESEARCH','NOT_ADMITTED','5,956','4,112','1,844','0.563','-31.2bp','-45.7bp','-40.5bp','승격 불가'])assert.ok(html.includes(t),t);
+const page=fs.readFileSync('auto_trader/static/long-term.html','utf8');
+assert.ok(page.includes('data-long-term-page-panel="ml" hidden')&&page.includes('research-snapshot.js'));
+assert.ok(!/<(button|form|input)[^>]*>/.test(html),'read-only: no controls in rendered snapshot');
+console.log('research snapshot ok');

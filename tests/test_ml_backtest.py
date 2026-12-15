@@ -25,7 +25,8 @@ class BacktestTests(unittest.TestCase):
         result = replay(rows, replace(self.config(), execution='next_open'))
         buy = next(t for t in result['trades'] if t['side'] == 'BUY')
         # Signal is visible at 10:06:02, so 10:06 open is already past.
-        self.assertEqual(buy['created_at'], rows[7].event_at.isoformat())
+        # LEARN-01-FIX: stamped at the processing time (monotonic clock), not back-dated to the bar's event time; price is still the bar open.
+        self.assertEqual(buy['created_at'], rows[7].available_at.isoformat())
         self.assertEqual(D(buy['price']), rows[7].open_price * (1 + self.config().slippage_rate))
         self.assertEqual(buy['observed_at'], rows[7].available_at.isoformat())
 

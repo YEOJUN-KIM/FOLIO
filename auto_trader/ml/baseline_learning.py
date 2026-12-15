@@ -18,9 +18,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Mapping
 
 from .data_readiness import digest, encode, KST
 from .first_experiment import make_models
+from .. import strategy_contract as sc
 from ..paper_mvp_signals import LONG, NONE, UNAVAILABLE, Signal
 
 VERSION = 'baseline-learning-v1'
@@ -43,6 +45,27 @@ class LearningConfig:
     min_valid_rows: int = 20
     threshold: float = 0.5
     min_margin: float = 0.0     # ML filter must beat the baseline mean net return by MORE than this to be called "better"
+
+
+def config_from_contract(contract: sc.StrategyContract, base: LearningConfig | None = None) -> LearningConfig:
+    """Learning config from the shared contract: horizon, entry delay and the round-trip cost (`CostModel.round_trip_bps`, flat or
+    itemised, so the same itemised cost a backtest uses gives the same bps here). Undefined fields keep `base`."""
+    if contract.execution not in (None, 'next_observation'):
+        raise sc.ContractError('learning labels enter at the first observed price after the decision (next_observation, any '
+                               f'observation up to max_entry_delay); execution {contract.execution!r} (e.g. the backtest '
+                               'next_open bar-open rule) is not modelled')
+    base = base or LearningConfig()
+    return LearningConfig(**{**base.__dict__, **{k: v for k, v in dict(
+        horizon=timedelta(seconds=contract.label_horizon_seconds) if contract.label_horizon_seconds else None,
+        max_entry_delay=timedelta(seconds=contract.max_entry_delay_seconds) if contract.max_entry_delay_seconds else None,
+        cost_bps=contract.cost.round_trip_bps if contract.cost else None).items() if v is not None}})
+
+
+def code_sha256() -> str:
+    """Fingerprint of the code that decides a learning result (labels, folds, models, signals, hashing, contract). Fail closed."""
+    here = Path(__file__)
+    return sc.code_fingerprint([here, here.with_name('first_experiment.py'), here.with_name('data_readiness.py'),
+                                here.parents[1] / 'strategy_contract.py', here.parents[1] / 'paper_mvp_signals.py'])
 
 
 def _num(x):
@@ -74,12 +97,19 @@ def record_from_signal(symbol, kind, signal: Signal, decision_at, *, available_a
                 features=feats, path=list(path), realized_net_return=realized_net_return)
 
 
+def _record_key(r):
+    """Total order that never compares naive with aware times (those records sort last and are excluded later)."""
+    at = r.get('decision_at') if isinstance(r, Mapping) else None
+    aware = isinstance(at, datetime) and at.utcoffset() is not None
+    return (0, at.timestamp()) if aware else (1, 0.0), str(r.get('symbol')), str(r.get('strategy_kind', ''))
+
+
 def prepare(records, cfg: LearningConfig = LearningConfig()):
     """records -> (rows, exclusions). Every drop is counted by reason; nothing is silently repaired or invented."""
     rows, why = [], Counter()
     cost = float(cfg.cost_bps) / 10000
-    for r in sorted(records, key=lambda r: (r['decision_at'], r['symbol'], r.get('strategy_kind', ''))):
-        at, avail = r['decision_at'], r.get('available_at')
+    for r in sorted(records, key=_record_key):
+        at, avail = r.get('decision_at'), r.get('available_at')
         if r.get('provenance') == RECONSTRUCTED:
             why[NOT_READY] += 1                                  # flat/close replay is a diagnostic, not a candidate truth
         elif r.get('provenance') not in (RECORDED, SYNTHETIC):
@@ -89,14 +119,19 @@ def prepare(records, cfg: LearningConfig = LearningConfig()):
         elif not (isinstance(at, datetime) and at.utcoffset() is not None and isinstance(avail, datetime)
                   and avail.utcoffset() is not None and avail <= at):
             why['FEATURES_NOT_AVAILABLE_AT_DECISION'] += 1       # naive times or data that arrived after the decision
-        elif not r.get('universe_pit'):
+        elif r.get('universe_pit') is not True:                  # strict bool: 'false' / 1 / 'yes' are not evidence (never coerced)
             why['UNIVERSE_NOT_POINT_IN_TIME'] += 1               # survivorship: universe must be the one known at decision time
         elif r.get('price_basis') != 'ADJUSTED':
             why['PRICE_BASIS_UNVERIFIED'] += 1                   # splits / dividends not proven adjusted
-        elif not r.get('calendar_verified'):
+        elif r.get('calendar_verified') is not True:
             why['CALENDAR_UNVERIFIED'] += 1
+        elif not isinstance(r.get('path'), (list, tuple)) or not isinstance(r.get('features'), Mapping):
+            why['PATH_OR_FEATURES_NOT_A_SEQUENCE'] += 1          # None / a one-shot generator / missing features: never iterated or guessed
+        elif not all(isinstance(p, (tuple, list)) and len(p) == 2 and isinstance(p[0], datetime) and p[0].utcoffset() is not None
+                     for p in r['path']):
+            why['PATH_TIME_UNKNOWN'] += 1                        # label path points need an exact (timezone-aware) time; never guessed
         else:
-            path = sorted((p for p in r.get('path', ()) if _num(p[1]) is not None and _num(p[1]) > 0), key=lambda p: p[0])
+            path = sorted((p for p in r['path'] if _num(p[1]) is not None and _num(p[1]) > 0), key=lambda p: p[0])
             entry = next((p for p in path if p[0] > at), None)   # strictly after the decision: no same-bar fill
             if entry is None or entry[0] - at > cfg.max_entry_delay:
                 why['NO_ENTRY_PRICE'] += 1
@@ -122,13 +157,14 @@ def prepare(records, cfg: LearningConfig = LearningConfig()):
 
 
 def folds(rows, cfg: LearningConfig = LearningConfig()):
-    """Whole-date expanding walk-forward; train rows must have label_end <= first validation decision (purge)."""
+    """Whole-date expanding walk-forward; train rows must have label_end (and `label_known_at`, when a row has one) <= first validation decision (purge)."""
     days = sorted({r['market_date'] for r in rows})
     out = []
     for i in range(cfg.min_train_dates, len(days)):
         valid = [j for j, r in enumerate(rows) if r['market_date'] == days[i]]
         start = min(rows[j]['decision_at'] for j in valid)
-        train = [j for j, r in enumerate(rows) if r['market_date'] < days[i] and r['label_end'] <= start]
+        train = [j for j, r in enumerate(rows)
+                 if r['market_date'] < days[i] and max(r['label_end'], r.get('label_known_at', r['label_end'])) <= start]
         out.append((train, valid))
     return out
 
@@ -141,14 +177,20 @@ def run(records, cfg: LearningConfig = LearningConfig()):
     """Prepare, walk-forward score, compare with the baseline. Returns the result dict (see `write_result`). Never promotes."""
     rows, why = prepare(records, cfg)
     synthetic = any(r['provenance'] == SYNTHETIC for r in rows)
-    result = dict(learning_version=VERSION, seed=SEED, features=list(FEATURES), exclusions=why, input_records=len(records),
+    result = dict(learning_version=VERSION, contract_id=sc.from_learning_config(cfg).contract_id, seed=SEED, features=list(FEATURES), exclusions=why, input_records=len(records),
                   usable_rows=len(rows), synthetic=synthetic, promotion='NONE', keep_baseline=True, trained=False,
                   config=dict(horizon_minutes=cfg.horizon.total_seconds() / 60, cost_bps=cfg.cost_bps, cost_bps_verified=False,
                               max_entry_delay_minutes=cfg.max_entry_delay.total_seconds() / 60, threshold=cfg.threshold,
                               min_train_dates=cfg.min_train_dates, min_train_rows=cfg.min_train_rows,
                               min_valid_rows=cfg.min_valid_rows, min_margin=cfg.min_margin),
                   target='net_return = exit/entry-1-cost > 0 (counterfactual, identical for BUY and WATCH)',
-                  input_hash=digest([{k: v for k, v in r.items() if k != 'path'} for r in records]),
+                  label_semantics=dict(entry='next observed price strictly after decision (simulated, not a real fill)',
+                                       exit='fixed horizon, no take-profit/stop-loss/holding-day rule',
+                                       cost='round-trip bps subtracted once from the gross return (not per leg)'),
+                  data_grade=sc.RESEARCH_ONLY, promotion_allowed=False, research_only=True,
+                  entry_model='next_observation',
+                  input_hash=digest(list(records)),      # includes each record's price path: another path -> another hash
+                  code_sha256=code_sha256(),
                   evidence='SYNTHETIC_PLUMBING_ONLY' if synthetic else 'RECORDED_BASELINE_V1')
     actions = Counter(r['baseline_action'] for r in rows)
     result['action_counts'] = dict(actions)

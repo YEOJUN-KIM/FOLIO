@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 from zoneinfo import ZoneInfo
 
+from .. import strategy_contract as sc
 from ..database import connect
 from ..models import LiveStockCandle, Order, OrderRequest, OrderSide, OrderStatus, RiskPreset, RiskSettings, Stock
 from ..risk import PRESETS, RiskManager
@@ -25,6 +26,14 @@ from .data_pipeline import RawCandle
 
 D = Decimal
 KST = ZoneInfo('Asia/Seoul')
+# next_open fill policy (explicit; conservative: when in doubt there is NO fill, never a late or back-dated one):
+#  * accepted  = the processing time (`available_at` batch) at which the signal was observed;
+#  * candidate = a later observed bar whose event_at is strictly after acceptance, <= FILL_BAR_WINDOW after it, same KST day;
+#  * known     = the bar is usable only in the batch of its own `available_at`; the order EXPIRES PENDING_EXPIRY after acceptance and
+#                expiry is checked BEFORE any fill, so a bar that arrives after expiry can never fill it;
+#  * fill time = that processing time (monotonic: the replay clock never moves back to the bar's event_at); price = the bar open.
+# The bar open is a price that existed earlier than we learned it: executability at that exact open is NOT claimed.
+FILL_BAR_WINDOW, PENDING_EXPIRY = timedelta(minutes=2), timedelta(minutes=3)
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,48 @@ class Config:
     slippage_rate: D = D('0.0005')
     execution: str = 'next_open'
     risk_enabled: bool = True
+
+
+def config_from_contract(contract: sc.StrategyContract, base: Config | None = None) -> Config:
+    """Replay `Config` carrying the contract's DEFINED fields (MA, exit, cooldown, order limit, hours, execution, itemised cost);
+    undefined fields and non-contract ones (cash, sizing, risk switch) come from `base`. Flat-bps cost cannot be itemised -> refuse."""
+    base = base or Config()
+    if contract.execution not in (None, 'next_open', 'close'):
+        raise sc.ContractError(f"backtest replays next_open or close, not {contract.execution!r}")
+    kw = dict(short_period=contract.ma_short, long_period=contract.ma_long, cooldown_minutes=contract.cooldown_minutes,
+              daily_order_limit=contract.daily_order_limit, trading_start=contract.trading_start,
+              trading_end=contract.trading_end, execution=contract.execution)
+    if contract.exit is not None:
+        kw.update(take_profit_rate=contract.exit.take_profit_pct, stop_loss_rate=contract.exit.stop_loss_pct,
+                  max_holding_days=contract.exit.max_holding_days)
+    if contract.cost is not None:
+        if contract.cost.flat_round_trip_bps is not None:
+            raise sc.ContractError('backtest needs itemised cost (fee/sell tax/slippage), not flat round-trip bps')
+        kw.update(fee_rate=contract.cost.fee_rate, sell_tax_rate=contract.cost.sell_tax_rate,
+                  slippage_rate=contract.cost.slippage_rate)
+    return Config(**{**asdict(base), **{k: v for k, v in kw.items() if v is not None}})
+
+
+_CONTRACT_KEYS = ('short_period', 'long_period', 'take_profit_rate', 'stop_loss_rate', 'max_holding_days', 'cooldown_minutes',
+                  'daily_order_limit', 'trading_start', 'trading_end', 'execution', 'fee_rate', 'sell_tax_rate', 'slippage_rate')
+
+
+def config_from_strategy_row(row, base: Config) -> Config:
+    """Saved-strategy row (any mapping, e.g. a `live_strategies` row; this function never touches a DB) -> replay `Config`.
+    The row is overlaid on `base` FIRST (every contract key the row defines, also a single one such as take_profit_rate, and its
+    execution / itemised cost keys), and the merged result is validated as one shared contract; invalid or unsupported values
+    (MA reversed, execution 'quote', non-numeric ...) raise `ContractError` instead of silently falling back. A key that is absent or
+    None in the row keeps `base`. Row keys that are Config fields but not contract fields (cash, sizing, ...) overlay `base`."""
+    row = dict(row)
+    for k in ('trading_start', 'trading_end'):
+        if row.get(k) is not None and hasattr(row[k], 'strftime'):
+            row[k] = row[k].strftime('%H:%M')
+    own = asdict(base)
+    merged = {k: row[k] if row.get(k) is not None else own[k] for k in _CONTRACT_KEYS}
+    contract = sc.from_strategy17_row(merged).with_changes(
+        cost=sc.CostModel(merged['fee_rate'], merged['sell_tax_rate'], merged['slippage_rate']))
+    loose = {k: row[k] for k in own if k in row and k not in _CONTRACT_KEYS}
+    return config_from_contract(contract, Config(**{**own, **loose}))
 
 
 class ReplayRisk(RiskManager):
@@ -113,6 +164,25 @@ class ReplayBroker(PaperBroker):
         return order
 
 
+def code_sha256() -> str:
+    """Fingerprint of the code that produces a replay: this module, the trading engine package, broker, simulator, models, risk,
+    data pipeline and the contract. A missing file fails closed (ContractError)."""
+    pkg = Path(__file__).parents[1]
+    files = [Path(__file__), pkg / 'strategy.py', pkg / 'paper.py', pkg / 'simulator.py', pkg / 'models.py', pkg / 'risk.py',
+             pkg / 'risk_policy.py', pkg / 'strategy_contract.py', Path(__file__).with_name('data_pipeline.py'),
+             *sorted((pkg / 'trading').rglob('*.py'))]
+    return sc.code_fingerprint(files)
+
+
+def input_json(rows) -> str:
+    return json.dumps([asdict(r) for r in rows], default=str, sort_keys=True)
+
+
+def input_sha256(rows) -> str:
+    """Hash of the actual input candles (full price path); any changed price or time changes it."""
+    return hashlib.sha256(input_json(rows).encode()).hexdigest()
+
+
 def replay(rows: list[RawCandle], config: Config, mode: str = 'moving_average') -> dict:
     if mode not in {'moving_average', 'buy_and_hold', 'cash'}:
         raise ValueError('Unknown benchmark')
@@ -157,24 +227,33 @@ def replay(rows: list[RawCandle], config: Config, mode: str = 'moving_average') 
     peak = config.initial_cash
     drawdown = D(0)
     stale_batches = 0
+    last_at = None
     for at, batch in sorted(groups.items()):
-        clock[0] = at
+        if last_at is not None and at <= last_at:
+            raise ValueError('Replay clock must be strictly increasing')
+        last_at = clock[0] = at
         before = len(broker.orders())
         # Fill only an open strictly after the information time of the signal.
         # The bar is observed later; its close is not used to choose this fill.
         if config.execution == 'next_open':
+            for symbol, (signal_at, _, _) in list(broker.pending.items()):
+                if at - signal_at > PENDING_EXPIRY:          # expiry FIRST: a late-arriving bar can never fill an expired order
+                    broker.pending.pop(symbol)
             for row in sorted(batch, key=lambda r: (r.event_at, r.symbol)):
                 pending = broker.pending.get(row.symbol)
                 if pending is None:
                     continue
                 signal_at, request, kw = pending
-                if row.event_at.date() != signal_at.date():
-                    broker.pending.pop(row.symbol)
+                row_day, signal_day = row.event_at.astimezone(KST).date(), signal_at.astimezone(KST).date()
+                if row_day < signal_day:
+                    continue                                      # a past-day backfill is ignored: it must not cancel today's pending order
+                if row_day > signal_day:
+                    broker.pending.pop(row.symbol)               # never carried over to a later KST day
                     continue
-                if not signal_at < row.event_at <= signal_at + timedelta(minutes=2) or row.volume <= 0:
+                if not signal_at < row.event_at <= signal_at + FILL_BAR_WINDOW or row.volume <= 0:
                     continue
                 market.upsert_stock(Stock(symbol=row.symbol, name=row.symbol), row.open_price)
-                clock[0], broker.defer = row.event_at, False
+                clock[0], broker.defer = at, False                # processing time, never the (earlier) bar event time
                 if request.side == OrderSide.BUY:
                     # Freeze quantity at signal time; later candles cannot size it.
                     old_sizing, old_quantity = engine.sizing_mode, engine.order_quantity
@@ -190,9 +269,6 @@ def replay(rows: list[RawCandle], config: Config, mode: str = 'moving_average') 
                 broker.pending.pop(row.symbol)
                 broker.defer = True
                 clock[0] = at
-            for symbol, (signal_at, _, _) in list(broker.pending.items()):
-                if at - signal_at > timedelta(minutes=3):
-                    broker.pending.pop(symbol)
         changed = set()
         for row in sorted(batch, key=lambda r: (r.event_at, r.symbol)):
             history[row.symbol][row.event_at] = row
@@ -247,7 +323,11 @@ def replay(rows: list[RawCandle], config: Config, mode: str = 'moving_average') 
     gains = sum((p for p in profits if p > 0), D(0))
     losses = -sum((p for p in profits if p < 0), D(0))
     filled = [t for t in trades if t['status'] == 'FILLED']
-    return {'mode': mode, 'summary': {'final_liquidation_equity': str(equity),
+    zero_cost = not (config.fee_rate or config.sell_tax_rate or config.slippage_rate)
+    return {'mode': mode, 'contract_id': sc.from_backtest_config(config).contract_id,
+        'cost_model': 'zero_cost' if zero_cost else 'itemised', 'data_grade': sc.RESEARCH_ONLY, 'research_only': True,
+        'promotion_allowed': False, 'code_sha256': code_sha256(), 'input_sha256': input_sha256(rows),
+        'fill_policy': 'accepted at observation; expiry before fill; monotonic processing clock; conservative no-fill', 'summary': {'final_liquidation_equity': str(equity),
         'net_profit': str(equity - config.initial_cash),
         'return_percent': str((equity / config.initial_cash - 1) * 100),
         'max_drawdown_percent': str(drawdown), 'filled_orders': len(filled),
@@ -307,10 +387,7 @@ def main():
             strategy = conn.execute('SELECT * FROM live_strategies WHERE id=%s', (args.strategy_id,)).fetchone()
             if strategy is None:
                 parser.error('Saved strategy does not exist')
-            fields = {k: strategy[k] for k in asdict(config) if k in strategy}
-            for k in ('trading_start', 'trading_end'):
-                fields[k] = fields[k].strftime('%H:%M')
-            config = Config(**{**asdict(config), **fields})
+            config = config_from_strategy_row(strategy, config)
             symbols = symbols or [r['symbol'] for r in conn.execute(
                 'SELECT symbol FROM live_strategy_symbols WHERE strategy_id=%s ORDER BY symbol', (args.strategy_id,))]
             symbols = symbols or [strategy['symbol']]
@@ -322,15 +399,12 @@ def main():
     rows = [RawCandle(**r) for r in selected]
     if not rows:
         parser.error('No stored candles match the selection')
-    data = json.dumps([asdict(r) for r in rows], default=str, sort_keys=True)
-    digest = hashlib.sha256(data.encode()).hexdigest()
+    data = input_json(rows)
+    digest = input_sha256(rows)
     results = [replay(rows, config, mode) for mode in ('moving_average', 'buy_and_hold', 'cash')]
     zero = Config(**{**asdict(config), 'fee_rate': D(0), 'sell_tax_rate': D(0), 'slippage_rate': D(0)})
     results.append({**replay(rows, zero), 'mode': 'moving_average_zero_cost'})
-    code_files = [Path(__file__), Path(__file__).parents[1] / 'strategy.py', Path(__file__).parents[1] / 'paper.py',
-                  Path(__file__).parents[1] / 'simulator.py', Path(__file__).parents[1] / 'models.py',
-                  Path(__file__).parents[1] / 'risk.py', Path(__file__).with_name('data_pipeline.py')]
-    code_digest = hashlib.sha256(b''.join(p.read_bytes() for p in code_files)).hexdigest()
+    code_digest = code_sha256()
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
     coverage = {}
     for symbol in sorted({r.symbol for r in rows}):
@@ -340,7 +414,18 @@ def main():
         coverage[symbol] = {'candles': len(times), 'first_event_at': times[0], 'last_event_at': times[-1],
                             'missing_minutes_between_observations': sum(gaps)}
     run_id = hashlib.sha256((digest + code_digest + json.dumps(asdict(config), default=str, sort_keys=True)).encode()).hexdigest()[:16]
-    report = {'run_id': run_id, 'created_at': datetime.now(KST), 'config': asdict(config), 'strategy_id': args.strategy_id,
+    contract = sc.from_backtest_config(config)
+    research = sc.ResearchResult(contract, sc.DataEvidence(), {})     # existing RAW proves none of the formal data evidence
+    if not all(r['contract_id'] == contract.contract_id for r in results if r['mode'] != 'moving_average_zero_cost'):
+        raise sc.ContractError('replay contract id differs from the report contract id')
+    if results[-1]['cost_model'] != 'zero_cost':
+        raise sc.ContractError('zero-cost comparison must be zero cost')
+    already_zero = zero == config           # the configured costs are already zero: the comparison is the SAME contract (same id)
+    if (results[-1]['contract_id'] == contract.contract_id) != already_zero:
+        raise sc.ContractError('zero-cost comparison must carry its own contract id unless the configured costs are already zero')
+    report = {'run_id': run_id, 'contract_id': contract.contract_id, 'contract': contract.canonical(),
+        'data_grade': research.grade, 'promotion_allowed': research.promotion_allowed,
+        'data_evidence_missing': list(research.evidence.missing()), 'created_at': datetime.now(KST), 'config': asdict(config), 'strategy_id': args.strategy_id,
         'strategy_name': strategy['name'] if strategy else 'Moving average baseline',
         'git_revision': revision, 'code_sha256': code_digest, 'data_sha256': digest,
         'candles': len(rows), 'symbols': sorted({r.symbol for r in rows}), 'coverage': coverage,
@@ -351,7 +436,7 @@ def main():
         'first_available_at': min(r.available_at for r in rows), 'last_available_at': max(r.available_at for r in rows),
         'selection_time': 'event_at', 'selection_timezone': 'Asia/Seoul', 'replay_time': 'available_at',
         'assumptions': ['Selection uses KST event_at dates; replay uses available_at; historical backfills cannot trigger old trades.',
-            f'Execution: {config.execution}; next_open uses the first observed positive-volume bar open strictly after signal availability within 2 minutes, same day.',
+            f'Execution: {config.execution}; next_open uses the first observed positive-volume bar open strictly after signal acceptance within 2 minutes, same day; the order expires 3 minutes after acceptance (checked before any fill), fills are stamped with the monotonic processing time and are not claimed executable at the exact open.',
             f'Default account risk preset enabled: {config.risk_enabled}; does not load or modify running account limits.',
             'PAPER rules reused; historical bid/ask, partial fills and volume capacity are not simulated.',
             'Open positions remain open; final equity uses hypothetical net liquidation proceeds.',
@@ -362,20 +447,25 @@ def main():
     (output / 'report.json').write_text(json.dumps(report, default=str, ensure_ascii=False, indent=2), encoding='utf-8')
     (output / 'input.json').write_text(data, encoding='utf-8')
     for result in results:
+        prov = {k: result[k] for k in ('mode', 'contract_id', 'cost_model', 'data_grade', 'promotion_allowed', 'code_sha256', 'input_sha256')}
         with (output / (result['mode'] + '-equity.csv')).open('w', newline='', encoding='utf-8') as handle:
-            writer = csv.DictWriter(handle, fieldnames=['at', 'equity'])
+            writer = csv.DictWriter(handle, fieldnames=['at', 'equity', *prov])      # every row carries its own provenance
             writer.writeheader()
-            writer.writerows(result['equity_curve'])
+            writer.writerows({**row, **prov} for row in result['equity_curve'])
         with (output / (result['mode'] + '-daily.csv')).open('w', newline='', encoding='utf-8') as handle:
-            writer = csv.DictWriter(handle, fieldnames=['date', 'closing_equity', 'net_change'])
+            writer = csv.DictWriter(handle, fieldnames=['date', 'closing_equity', 'net_change', *prov])
             writer.writeheader()
-            writer.writerows(result['daily_results'])
-    lines = ['# First cost-inclusive backtest', '', f'Candles: {len(rows)}; symbols: {len(report["symbols"])}', '',
-        '| Benchmark | Net profit (KRW) | Return % | Max drawdown % | Filled orders | Closed sell orders |',
-        '|---|---:|---:|---:|---:|---:|']
+            writer.writerows({**row, **prov} for row in result['daily_results'])
+    lines = ['# First cost-inclusive backtest', '',
+        f'**Research only: data grade {research.grade}; promotion NOT allowed** (missing evidence: {", ".join(research.evidence.missing())})',
+        f'Run: {run_id}; contract: {contract.contract_id}', f'code sha256: {code_digest}', f'data sha256: {digest}', '',
+        f'Candles: {len(rows)}; symbols: {len(report["symbols"])}', '',
+        '| Benchmark | Contract | Cost model | Data grade | Promotion | Code sha256 | Input sha256 | Net profit (KRW) | Return % | Max drawdown % | Filled orders | Closed sell orders |',
+        '|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|']
     for result in results:
         s = result['summary']
-        lines.append(f'| {result["mode"]} | {D(s["net_profit"]):,.2f} | {D(s["return_percent"]):.4f} | {D(s["max_drawdown_percent"]):.4f} | {s["filled_orders"]} | {s["closed_sell_orders"]} |')
+        lines.append(f'| {result["mode"]} | {result["contract_id"]} | {result["cost_model"]} | {result["data_grade"]} | {result["promotion_allowed"]} '
+                     f'| {result["code_sha256"]} | {result["input_sha256"]} | {D(s["net_profit"]):,.2f} | {D(s["return_percent"]):.4f} | {D(s["max_drawdown_percent"]):.4f} | {s["filled_orders"]} | {s["closed_sell_orders"]} |')
     lines += ['', f'Execution: {config.execution}; default risk limits: {config.risk_enabled}',
               'Observed dates: ' + ', '.join(report['observed_days']),
               'Saved quality reports: ' + ', '.join(f'{q["report_date"]}: {q["status"]}' for q in quality_reports),
@@ -384,8 +474,13 @@ def main():
     for symbol, item in coverage.items():
         lines.append(f'| {symbol} | {item["candles"]} | {item["first_event_at"]} | {item["last_event_at"]} | {item["missing_minutes_between_observations"]} |')
     (output / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    print(json.dumps({'output': str(output.resolve()), 'candles': len(rows),
-                      'results': [{'mode': r['mode'], **r['summary']} for r in results]}, ensure_ascii=True))
+    print(json.dumps({'output': str(output.resolve()), 'candles': len(rows), 'data_grade': research.grade,
+                      'promotion_allowed': research.promotion_allowed, 'contract_id': contract.contract_id, 'run_id': run_id,
+                      'code_sha256': code_digest, 'data_sha256': digest,
+                      'results': [{'mode': r['mode'], 'contract_id': r['contract_id'], 'cost_model': r['cost_model'],
+                                   'data_grade': r['data_grade'], 'promotion_allowed': r['promotion_allowed'],
+                                   'code_sha256': r['code_sha256'], 'input_sha256': r['input_sha256'], **r['summary']}
+                                  for r in results]}, ensure_ascii=True))
 
 
 if __name__ == '__main__':
