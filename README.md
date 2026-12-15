@@ -1,89 +1,150 @@
 # FOLIO
 
-국내주식 조회·장기 리서치·모의(PAPER) 전략 검증·ML 연구를 한곳에 모은 **개인용 투자 분석 포트폴리오 프로젝트**입니다. 실운영 서비스가 아니며 수익성이나 운영 준비 상태를 주장하지 않습니다. 자동 실거래(LIVE 자동매매)는 구현하지 않았습니다.
+**투자 정보를 탐색하고, 나만의 투자 전략을 검증하는 개인 투자 관리 서비스**
 
-## 핵심 기능
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)
 
-- 로그인·세션, PIN 화면 잠금과 주문 인증
-- 국내주식 탐색·차트·기업정보·뉴스·관심종목, 장기 리서치 점수와 저장한 기업·메모
-- 실제 시세로 전략을 검증하는 PAPER 모의매매(비용·투자 한도·청산 조건·휴장/거래 시간 제한)
-- 토스증권 계좌 조회와 안전장치가 적용된 **수동** 주문(PIN + 서버 안전 잠금 + 중복 방지)
-- 1분봉 RAW 수집·품질 보고, 연구용 라벨·기본 모델·기준선 비교 파이프라인
+FOLIO는 국내 주식 탐색부터 기업 리서치, 자산 관리, 모의매매까지 하나의 웹 인터페이스에서 이용할 수 있도록 구성한 개인 투자 관리 애플리케이션입니다.
+
+시장 정보를 확인하고 관심 기업을 관리하며, 투자 전략을 실제 자금 투입 없이 시험할 수 있습니다. 수집한 시장 데이터를 활용한 머신러닝 연구 환경도 함께 제공합니다.
+
+## 주요 기능
+
+| 기능 | 소개 |
+| :--- | :--- |
+| **주식 탐색** | 국내 주식 검색, 주가 차트, 기업 정보, 뉴스 및 관심종목 관리 |
+| **장기 리서치** | 기업 분석 점수와 등급 확인, 관심 기업 저장 및 투자 메모 관리 |
+| **모의매매 (PAPER)** | 전략과 투자 한도를 설정하고 모의 운용, 체결 기록 및 손익 추이 확인 |
+| **자산 관리** | 토스증권 API 연동을 통한 계좌 및 자산 현황 조회, 수동 주문 |
+| **시장 데이터 및 ML 연구** | 1분봉 원본 데이터 수집, 품질 관리, 전략 기준선 비교 및 모델 연구 |
+| **계정 및 보안** | 로그인, 세션 관리, PIN 화면 잠금 및 주문 인증 |
+
+## 서비스 화면
+
+### 모의매매 · 운용 홈
+
+모의 총자산, 손익과 자산 추이를 한눈에 확인하고 전략 운용 상태를 관리합니다.
+
+![PAPER 운용 홈](docs/screenshots/paper-home-synthetic.png)
+
+### 투자 내역 및 운용 설정
+
+<table>
+  <tr>
+    <th width="50%">투자 내역</th>
+    <th width="50%">운용 설정</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/paper-history-synthetic.png" alt="모의매매 투자 내역"></td>
+    <td><img src="docs/screenshots/paper-settings-synthetic.png" alt="모의매매 운용 설정"></td>
+  </tr>
+  <tr>
+    <td>매매·관망 판단과 손익 기록을 확인합니다.</td>
+    <td>자동 운용에 사용할 투자 금액 한도를 설정합니다.</td>
+  </tr>
+</table>
+
+### ML 연구 결과
+
+시장 데이터를 활용한 모델 평가와 전략 기준선 비교 결과를 확인합니다.
+
+![ML 연구 결과](docs/screenshots/research-ml-snapshot.png)
+
+> PAPER 화면은 합성 시장 데이터로 실제 UI를 실행한 예시입니다. ML 화면은 과거 연구 스냅샷이며 모델의 우위나 수익성을 입증하지 않습니다. [시연 환경 및 재현 방법](docs/technical/DEMO_SCREENSHOTS.md)
 
 ## 기술 스택
 
-Python 3 · FastAPI · PostgreSQL(psycopg) · 바닐라 HTML/JS 정적 화면 · 연구 코드는 선택 설치(`requirements-ml.txt`, scikit-learn 등). Windows 로컬 단일 서버 전제입니다.
+| 영역 | 기술 |
+| :--- | :--- |
+| Backend | Python 3, FastAPI |
+| Frontend | HTML, CSS, Vanilla JavaScript |
+| Database | PostgreSQL, psycopg |
+| Data & ML | scikit-learn, 시장 데이터 수집 및 연구 파이프라인 |
+| External API | 토스증권, OpenDART, FRED |
+| Test | Python unittest, JavaScript, Playwright |
 
-## 구조
+## 시스템 아키텍처
+
+```mermaid
+flowchart TD
+    UI["Web Interface"] --> API["FastAPI"]
+    API --> Market["시장 정보 · 기업 리서치"]
+    API --> Paper["PAPER 모의매매"]
+    API --> Account["계좌 조회 · 수동 주문"]
+    Market --> External["외부 데이터 API"]
+    Account --> External
+    Paper --> DB[("PostgreSQL")]
+    Market --> DB
+    Account --> DB
+    Worker["시장 데이터 수집 · 품질 관리"] --> External
+    Worker --> DB
+    DB --> Research["ML 연구 · 모델 평가"]
+    Research --> Snapshot["연구 스냅샷"]
+    Snapshot --> UI
+```
+
+PAPER 모의매매와 실제 주문 경로를 분리하고, 연구 결과는 주문 시스템과 연결하지 않는 구조입니다.
+
+[상세 아키텍처 및 데이터베이스 ERD →](docs/technical/ARCHITECTURE.md)
+
+## 프로젝트 구조
 
 ```text
-auto_trader/
-  api/ → services · trading · brokers/toss → database(schema.sql)
-  ml/        RAW 수집·품질·연구 파이프라인
-  static/    화면
-tests/       자동 테스트 (Python unittest, JS 일부)
-docs/        상태·사양·기술 문서
+FOLIO/
+├── auto_trader/                # 애플리케이션
+│   ├── api/                    # HTTP API 및 라우팅
+│   ├── services/               # 서비스 로직
+│   ├── trading/                # 전략 및 매매 엔진
+│   ├── brokers/
+│   │   └── toss/               # 증권사 API 연동
+│   ├── ml/                     # 데이터 수집 · 품질 관리 · 연구
+│   ├── static/                 # 웹 인터페이스
+│   ├── main.py                 # FastAPI 진입점
+│   ├── database.py             # DB 연결 및 초기화
+│   └── schema.sql              # 데이터베이스 스키마
+│
+├── scripts/                    # 실행 및 관리 도구
+├── tests/                      # 자동화 테스트
+├── docs/
+│   ├── guides/                 # 설치 및 실행 안내
+│   ├── specs/                  # 기능 사양
+│   ├── technical/              # 시스템 설계 및 기술 문서
+│   ├── machine-learning/       # 데이터 및 ML 연구
+│   └── screenshots/            # 서비스 화면
+│
+├── FOLIO.cmd                   # Windows 간편 실행
+├── requirements.txt            # 기본 의존성
+├── requirements-ml.txt         # ML 연구 의존성
+├── .env.example                # 환경 설정 예시
+└── README.md
 ```
 
-- [시스템 아키텍처와 핵심 ERD](docs/technical/ARCHITECTURE.md): Mermaid 다이어그램(실제 FK와 논리 관계 구분)
-- [코드 구조](docs/technical/PROJECT_STRUCTURE.md) · [DB·백업](docs/technical/DATABASE.md) · [문서 안내](docs/README.md)
+## 시작하기
 
-## 대표 설계 문제와 해결
+FOLIO는 Windows 로컬 환경에서 실행하는 웹 애플리케이션입니다.
 
-| 문제 | 해결(코드·문서 근거) | 한계 |
-| --- | --- | --- |
-| 실제 주문과 모의 결과가 섞임 | PAPER 계좌 모드를 `PAPER`로 제한(CHECK), LIVE 주문은 별도 테이블·PIN·서버 잠금·멱등 예약 경로 | 모의 체결은 실제 체결 가능성을 증명하지 않음 |
-| 수집 데이터 오염·미래 정보 누수 | RAW는 수정하지 않고 보존, 이벤트·수집·가용 시각을 분리해 저장, 시점 제한 조회, 수집 실행 삭제 시에도 RAW 유지(`SET NULL`) | 시점 유니버스·수정주가·거래 캘린더·비용은 미검증([전략 계약](docs/technical/STRATEGY_CONTRACT.md)) |
-| 단일 서버에서 중복 실행으로 상태 충돌 | PostgreSQL advisory lock으로 DB당 서버 1개 강제, 락 상실 시 변경 요청 차단(fail closed)([단일 실행 경계](docs/technical/SINGLE_INSTANCE.md)) | 같은 DB 한정, 다중 서버·풀링 미지원 |
-| 연구 결과가 매매에 흘러들어감 | 모든 결과를 `RESEARCH_ONLY`·`promotion_allowed=False`로 고정, 승격 검증은 어떤 입력도 통과시키지 않음 | 승격 경로 자체가 아직 없음 |
-| 재시작 시 상태 손실·자동 재개 | PAPER 자산·주문·선택 전략은 DB 복원, 실행은 정지 상태로 시작 | 성과 기준선 등 일부는 메모리 상태 |
-| 개인 키가 DB·Git에 섞임 | 키는 Windows DPAPI 로컬 파일, `.env`·`.local-secrets/`는 Git 제외 | 다른 PC에서는 키 재등록 필요 |
+1. 저장소를 내려받고 Python 및 PostgreSQL 환경을 준비합니다.
+2. [Windows 설치 안내](docs/guides/INSTALL_WINDOWS.md)에 따라 데이터베이스와 환경 변수를 설정합니다.
+3. 프로젝트 폴더의 `FOLIO.cmd`를 실행합니다.
+4. 브라우저에서 `http://127.0.0.1:8000`에 접속합니다.
 
-## 연구 결과 (연구 전용, 최신 1회)
+처음 실행하거나 모의 시연을 할 때는 실제 계좌·운영 DB와 분리된 환경을 사용하고, LIVE 주문 잠금을 유지하세요. 외부 연동 없이 시험할 경우 AI 뉴스 및 ML 수집(1분봉·일봉)도 명시적으로 비활성화해야 합니다. 자세한 설정은 [시연 환경 안내](docs/technical/DEMO_SCREENSHOTS.md)를 참고하세요.
 
-1분봉 RAW(2026-10-02 ~ 12-07, 22종목) 기반의 비중첩 표본 5,956개를 시간순으로 나눠(학습 4,112 / 검증 1,844) 로지스틱 회귀 1개를 평가했습니다.
+## 문서
 
-| 항목 | 값 |
-| --- | --- |
-| 로지스틱 회귀 AUC | 0.563 |
-| 정확도 vs 다수 클래스 기준 | 0.595 vs 0.777 |
-| 진입당 평균 순수익(비용 반영 bp) | MA10/40 -31.2 · 모델 -45.7 · 전부 진입 -40.5 · 무거래 0 |
+| 문서 | 내용 |
+| :--- | :--- |
+| [시스템 아키텍처 및 ERD](docs/technical/ARCHITECTURE.md) | 시스템 구성과 데이터베이스 관계 |
+| [프로젝트 구조](docs/technical/PROJECT_STRUCTURE.md) | 모듈 구성 및 역할 |
+| [PAPER 전략 사양](docs/specs/PAPER_STRATEGY.md) | 모의 운용과 전략 동작 기준 |
+| [머신러닝 연구](docs/machine-learning/README.md) | 데이터 수집 및 모델 연구 |
+| [구현 상태](docs/CURRENT_STATE.md) | 구현 범위와 검증 현황 |
+| [전체 문서](docs/README.md) | 상세 기술 문서 및 개발 기록 |
 
-**해석: 비용을 반영하면 모델의 우위는 입증되지 않았습니다.** 모델은 다수 클래스 기준보다 정확도가 낮고 거래한 모든 방식이 음수입니다. 검증은 8거래일뿐이고 통계 검정이 없으며 비용·캘린더·수정주가·시점 유니버스는 미검증입니다. bp는 라벨 표본별 수치이며 계좌 수익률이 아닙니다. 값은 작업자 보고를 저장한 정적 스냅샷(`auto_trader/static/research-snapshot.json`, 장기 리서치 화면 "ML 연구 결과" 탭)이며 이 문서 작성 중 재실행하지 않았습니다. 모델 승격은 불가이고 PAPER·LIVE에 연결되어 있지 않습니다.
+---
 
-## 현재 상태와 검증 한계
-
-- 코드와 문서 기준의 구현 상태는 [현재 구현 상태](docs/CURRENT_STATE.md)를 따릅니다. 실제 데이터 수집은 현재 중단 상태로 기록되어 있으며, 일봉 수집 등 신규 수집 기능은 기본 OFF입니다. 코드의 1분봉 수집 기본값은 켜짐이므로 실행 전 설정을 확인해야 합니다.
-- 전체 회귀 테스트는 **PARTIAL**입니다. 이전 전체 실행에서 오류 226건·skip 92건이 있었고 최종 코드로 전체 재실행하지 않았습니다. 개별 대상 테스트 통과(작업자 보고)를 전체 검증으로 표현하지 않습니다.
-- 실운영 적용, 수익성, LIVE 자동매매, 뉴스·공시 분석(FMI) 전체는 구현·검증되지 않았습니다.
-- 프로젝트는 포트폴리오용 틀 완성 후 개발을 종료하는 방향입니다.
-
-## 제작 방식과 역할
-
-제품 방향, 기능 우선순위, 안전 요구사항(LIVE 보호, 승격 불가 정책 등), 설계 판단과 결과 해석은 사용자가 정하고 승인했습니다. 코드 구현·분석·테스트 작성·문서 정리는 AI 도구(Claude Code, Codex 등)가 수행했고, 사용자는 요구 정의, 작업 범위 승인, 결과 검토·검증 요청 중심으로 협업했습니다. 직접 구현한 코드라고 주장하지 않습니다. 협업 규칙은 [AGENTS.md](AGENTS.md)와 [AI 협업 운영 절차](docs/technical/AI_COLLABORATION.md)에 있습니다.
-
-## 실행 방법
-
-Windows에서 프로젝트 폴더의 `FOLIO.cmd`를 실행하면 가상환경 준비 → DB 확인 → 서버 시작 → 브라우저 열기를 처리합니다. 기본 주소는 `http://127.0.0.1:8000`이며 새 PC 설치는 [Windows 설치 안내](docs/guides/INSTALL_WINDOWS.md)를 따릅니다.
-
-**주의:** 앱을 시작하면 DB 초기화, 주문 대조, 수집 워커가 실행될 수 있습니다. 실제 증권 계정·운영 DB를 가리키지 않는 별도 설정에서만 실행하고, 개발 중에는 LIVE 안전 잠금을 해제하지 않습니다. 재시작 후 모의 전략은 정지 상태입니다.
-
-```powershell
-# 테스트 (실행 전 DB·외부 API 격리를 확인)
-python -m unittest discover -s tests -v
-```
-
-연구 파이프라인 재현(`python -m auto_trader.ml.research_e2e`)에는 동일한 RAW가 들어 있는 PostgreSQL이 필요하며 다른 DB에서는 재현되지 않습니다.
-
-## 화면 (합성 데이터 시연)
-
-아래 화면은 **실제 FOLIO UI**를 격리 환경(별도 PostgreSQL, 가상 시계·가상 종목 `합성전자A` 등, 외부 API·증권 계정·실거래 없음)에서 구동해 캡처한 것입니다. 표시된 손익·거래는 **합성 시장의 가상 결과**이며 실제 수익이나 전략 성과를 뜻하지 않습니다. 합성 시장 소스는 PAPER 모의매매 화면에만 연결되고 다른 화면의 데이터는 비어 있습니다. 재현 방법은 [시연 화면 재현](docs/technical/DEMO_SCREENSHOTS.md)을 참고하세요.
-
-| 화면 | 설명 |
-|---|---|
-| ![모의매매 운용 홈](docs/screenshots/paper-home-synthetic.png) | 모의매매 운용 홈: 합성 시장에서 가상 매수·매도를 한 뒤의 모의 총자산과 자산 추이 (합성 데이터) |
-| ![모의매매 투자 내역](docs/screenshots/paper-history-synthetic.png) | 투자 내역: 손익 분해와 매매·관망 판단 기록 (합성 데이터) |
-| ![모의매매 운용 설정](docs/screenshots/paper-settings-synthetic.png) | 운용 설정: 자동 운용 금액 한도(합성 데이터) |
-| ![ML 연구 결과 스냅샷](docs/screenshots/research-ml-snapshot.png) | 장기 리서치의 "ML 연구 결과" 탭: **합성이 아닌** 저장된 과거 연구 스냅샷(정적 JSON, 위 "연구 결과" 절과 동일). 이번 시연에서 재실행하지 않았고 우위가 확인되지 않은 결과입니다 |
-
-한계: 위 시연은 합성 시장·가상 시계 기반이며 실제 시세 기반 PAPER 운용, 토스증권 연동, LIVE 주문은 시연하지 않았습니다. 자산 현황(`/live`) 등 증권 연결이 필요한 화면은 이 환경에서 비어 있어 포함하지 않았습니다.
+FOLIO는 개인 개발 프로젝트입니다. LIVE 자동매매는 제공하지 않으며, ML 연구는 투자 판단 및 주문과 분리되어 있습니다. 실운영 적합성이나 수익성을 보장하지 않습니다.
