@@ -1,6 +1,6 @@
 # DAY-01 독립 검증 문서 (Claude Code)
 
-작업 기록: [20261112-Claude-DAY01-review](../plans/ai-tasks/20261112-Claude-DAY01-review.md)
+작업 기록: 20261112-Claude-DAY01-review (공개본에서 제외)
 
 상태: **7절 = 엄격 `next_open`(Codex `348f342`) 최종 검토 결과(유효). 9절 = 연구용 `research_estimated_open`·입력 어댑터·커버리지(Codex `e412840`)와 수정 2건(`ba765e1`, `9908454`)의 독립 검토 결과이며 현재 기준이다. 발견한 결함 D-R1(중간)·D-R2(낮음)·D-R3(낮음) 3건은 모두 수정·재검증 완료되었고 알려진 실패·expected failure는 0이다.** 5절은 `legacy_close`, 8절은 구현 인계 전 조사·요구사항(8.1 증거 조사는 유효, 8.3 계획은 9절로 대체)이다. 실제 시장 데이터·PAPER/LIVE·사용자 동작 검증·운영 적용은 하지 않았고 수익성에 대한 어떤 주장도 하지 않는다. **실제 시세 피드에 바로 쓸 수 있는 상태가 아니다**: 엄격 기본 모드는 명시적 `OpenQuote` 증거가 있어야만 체결하며 저장소에는 그런 증거가 없고, 연구용 모드는 사후(hindsight) 추정이며 실제 체결이 아니다.
 
@@ -138,7 +138,7 @@
 
 ## 6. next-open 개선 검증 준비 (2회차 이후 신규 작업, 진행 중)
 
-작업 기록: [20261112-Claude-DAY01-next-open-review](../plans/ai-tasks/20261112-Claude-DAY01-next-open-review.md). 이 절은 구현 인계 전의 **요구사항·회귀 설계**이며 구현 검증 결과가 아니다. 5절은 직전 close-proxy 모델의 최종 결과로 유지한다.
+작업 기록: 20261112-Claude-DAY01-next-open-review (공개본에서 제외). 이 절은 구현 인계 전의 **요구사항·회귀 설계**이며 구현 검증 결과가 아니다. 5절은 직전 close-proxy 모델의 최종 결과로 유지한다.
 
 ### 6.1 인과성 요구사항 (Codex 계약안에 대한 독립 비평 요지)
 
@@ -184,7 +184,7 @@ python -B tests/day01_safe_regression_runner.py tests.test_ml_backtest tests.tes
 
 ## 7. next-open 개선본 최종 검토 (구현 `348f34237a90a79fc432e2af2616c13d84b1084a`, 로컬 cherry-pick `efceb08`)
 
-작업 기록: [20261112-Claude-DAY01-next-open-review](../plans/ai-tasks/20261112-Claude-DAY01-next-open-review.md). Codex 전체 이력을 병합하지 않고 이 commit만 clean 상태에서 cherry-pick했다(변경 4경로: `auto_trader/ml/day01.py`, `tests/test_day01.py`, `docs/specs/DAY01_BACKTEST.md`, Codex 작업 기록).
+작업 기록: 20261112-Claude-DAY01-next-open-review (공개본에서 제외). Codex 전체 이력을 병합하지 않고 이 commit만 clean 상태에서 cherry-pick했다(변경 4경로: `auto_trader/ml/day01.py`, `tests/test_day01.py`, `docs/specs/DAY01_BACKTEST.md`, Codex 작업 기록).
 
 ### 7.1 소스 독립 검토 요지
 
@@ -229,7 +229,7 @@ python -B tests/day01_safe_regression_runner.py tests.test_ml_backtest tests.tes
 
 ## 8. 실제 데이터 연결 준비 검토 (진행 중, 구현 인계 전)
 
-작업 기록: [20261112-Claude-DAY01-data-prep-review](../plans/ai-tasks/20261112-Claude-DAY01-data-prep-review.md). (구현 인계 전 기록이며 최종 결과는 9절.) 아래는 소스·스키마·문서만 읽은 독립 조사다(DB·RAW 데이터·외부 API·`.env` 접근 없음). 문서에 적힌 과거 수집 수치(예: 22종목·14 usable 날짜)는 이 조사에서 **재확인하지 않았으며** 현재 보유 데이터의 커버리지를 주장하지 않는다.
+작업 기록: 20261112-Claude-DAY01-data-prep-review (공개본에서 제외). (구현 인계 전 기록이며 최종 결과는 9절.) 아래는 소스·스키마·문서만 읽은 독립 조사다(DB·RAW 데이터·외부 API·`.env` 접근 없음). 문서에 적힌 과거 수집 수치(예: 22종목·14 usable 날짜)는 이 조사에서 **재확인하지 않았으며** 현재 보유 데이터의 커버리지를 주장하지 않는다.
 
 ### 8.1 엄격한 시가 증거가 실제로 가능한가 (결론: 현재 저장 데이터로는 불가능)
 
@@ -263,7 +263,7 @@ python -B tests/day01_safe_regression_runner.py tests.test_ml_backtest tests.tes
 
 ## 9. 연구용 추정 시가 모드·입력 어댑터·커버리지 최종 검토 (구현 `e4128405363348b9e87927d1da67d92773df8f4f`→`fa5a79c`, 수정 `ba765e1adbbabc8e65d4d3e300ba68ec449003e7`→`ee0caea`, 수정 `9908454a5176daa347f53fc39b41b04dbaf5a1ea`→`adc6e38`, 로컬 cherry-pick)
 
-작업 기록: [20261112-Claude-DAY01-data-prep-review](../plans/ai-tasks/20261112-Claude-DAY01-data-prep-review.md). Codex 동기화 merge 없이 이 commit만 cherry-pick했다(변경 6경로: `auto_trader/ml/day01.py`, 신규 `auto_trader/ml/day01_research.py`, `tests/test_day01_research.py`, `docs/specs/DAY01_BACKTEST.md`, `docs/technical/DAY01_DATA_READINESS.md`, Codex 작업 기록).
+작업 기록: 20261112-Claude-DAY01-data-prep-review (공개본에서 제외). Codex 동기화 merge 없이 이 commit만 cherry-pick했다(변경 6경로: `auto_trader/ml/day01.py`, 신규 `auto_trader/ml/day01_research.py`, `tests/test_day01_research.py`, `docs/specs/DAY01_BACKTEST.md`, `docs/technical/DAY01_DATA_READINESS.md`, Codex 작업 기록).
 
 ### 9.1 소스 독립 검토 결과
 

@@ -2,7 +2,7 @@
 
 상태: 기존 A/B 결과의 회계·분포 분석 완료, Claude 독립 감사 대기, 전략 **UNVALIDATED** 유지. 재실행·새 조건·최적화·엔진 import·새 데이터 탐색·테스트를 하지 않았다. 고정22종목, 정규장 데이터21일(2026-10-02~2026-11-11)의 기존 추정 체결 결과만 설명한다. 이는 실제 주문이나 물리 체결의 성과가 아니다.
 
-작업 기록: [20261112-Codex-DAY01-loss-analysis](../plans/ai-tasks/20261112-Codex-DAY01-loss-analysis.md). 실행 기준 문서 커밋은 d45c236a860659f39830cac34ce50d98d549cb3b, 코드/tests는293cc09360671e64327e8081b179eaceb8351190과 동일하다. A 초기현금1백만원/주문한도10만원, B 초기현금1천만원/주문한도2백만원이며 나머지 종목20만원·총투자50만원·최대3종목·일손실2만원·수량1주·비용·2분 정책은 동일했다. 이번 분석에서 설정을 바꾸지 않았다.
+작업 기록: 20261112-Codex-DAY01-loss-analysis (공개본에서 제외). 실행 기준 문서 커밋은 d45c236a860659f39830cac34ce50d98d549cb3b, 코드/tests는293cc09360671e64327e8081b179eaceb8351190과 동일하다. A 초기현금1백만원/주문한도10만원, B 초기현금1천만원/주문한도2백만원이며 나머지 종목20만원·총투자50만원·최대3종목·일손실2만원·수량1주·비용·2분 정책은 동일했다. 이번 분석에서 설정을 바꾸지 않았다.
 
 증거 root: `C:\Users\User\AppData\Roaming\orca\chat-scratch\376ad8c599508167fe6aca0b5c437566\day01-loss-analysis\codex`. 전체 왕복 원장은 A/B-roundtrips.csv/json, 체결 원장은 A/B-fill-ledger.csv/json, 후보 원장은 A/B-candidate-ledger.csv/json이다. 표의 값은 원 단위이며 표시만 반올림했다. CSV/JSON의 Decimal 문자열이 정밀 값이다. 아래8개 질문은 주어진 분석 요구사항을 항목별로 대응한다.
 

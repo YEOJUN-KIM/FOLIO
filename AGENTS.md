@@ -17,7 +17,7 @@ FOLIO는 자동투자, 수동매매, 장기 리서치, FMI 뉴스·공시 분석
 - Codex: 검토, 필요 시 구현.
 - 사용자: 정책·운영 변경, 통합과 배포 승인.
 
-역할은 고정된 파일 소유권이 아니다. 각 작업 지시가 담당자, 브랜치, Worktree, 수정 허용 파일, 완료 조건, 승인된 검증 범위를 정한다. 작업 기록은 [작업 템플릿](docs/plans/ai-tasks/TEMPLATE.md)과 [AI 협업 운영 절차](docs/technical/AI_COLLABORATION.md)를 따른다.
+역할은 고정된 파일 소유권이 아니다. 각 작업 지시가 담당자, 브랜치, Worktree, 수정 허용 파일, 완료 조건, 승인된 검증 범위를 정한다. 작업 기록은 작업 템플릿 (공개본에서 제외)과 [AI 협업 운영 절차](docs/technical/AI_COLLABORATION.md)를 따른다.
 
 ## 우선순위와 권한
 

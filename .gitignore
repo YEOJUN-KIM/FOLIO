@@ -232,3 +232,7 @@ models/
 artifacts/ml/generated/
 .tmp/
 .local-secrets/
+
+# Local browser-automation output and regenerable preview packages
+.playwright-mcp/
+docs/previews/**/*.zip

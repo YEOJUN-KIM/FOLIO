@@ -1,6 +1,6 @@
 # PAPER 일시정지·중지·긴급 중지 동작 정적 분석 (PAPER-SAFETY-01)
 
-- 작업 ID: `20261109-CLAUDE-PAPER-SAFETY-01` ([작업 기록](../plans/ai-tasks/20261109-CLAUDE-PAPER-SAFETY-01.md))
+- 작업 ID: `20261109-CLAUDE-PAPER-SAFETY-01` (작업 기록 (공개본에서 제외))
 - 분석 기준: `main` 전체 SHA `7029a108bc0459bcf0e13ddc6aa9dae824baa053` (원격 `origin/main`과 일치 확인, 2026-11-09)
 - 상태: **검토 대기 · 정적 코드 읽기만 수행**. 앱·서버·테스트·DB·증권 API를 실행하지 않았으며 아래 결론은 실행으로 확인되지 않았다. 제품 코드는 수정하지 않았다.
 - 범위: PAPER(모의) 자동매매 엔진의 정지 동작. LIVE 수동 주문, Strategy 17, 22종목 수집은 다루지 않는다.
